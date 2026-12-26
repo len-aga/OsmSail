@@ -17,7 +17,7 @@ Install the MapLibre dependencies from [SailfishOS:Chum](https://sailfishos-chum
 
 **Map building takes time.** On the test devices, Stuttgart took about **17 minutes** on an Xperia 10 III and Baden-Württemberg about **40 minutes** on a Jolla Phone 2026. Region size, data density and network speed affect these times. Building also needs temporary storage for the raw extract and intermediate files. Estimates improve after the device has completed a build.
 
-No prebuilt maps or indexes are distributed. Offline map display and address search work once the map has been built. Online routing needs an internet connection. The optional experimental offline router needs a separate routing engine and compatible OBF routing data, which the app RPM does not include.
+No prebuilt maps or indexes are distributed. Offline map display and address search work once the map has been built. Online routing needs an internet connection.
 
 ## Voice guidance with Speech Note and Piper
 
