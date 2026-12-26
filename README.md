@@ -40,4 +40,6 @@ Run `./build-rpm.sh` with `rpmbuild` available. The app RPM and source RPM are w
 - [Maki map icons](https://github.com/mapbox/maki) use CC0. Bundled Noto Sans font data is covered by the included SIL Open Font License. Fuel logos retain their respective trademark ownership.
 - Speech Note and voice models are installed separately. Consult the licence for each voice model.
 
-This preview does not declare an open-source licence for OsmSail’s own code. Third-party components retain their respective licences.
+## Licence
+
+OsmSail's own source code is licensed under the [GNU General Public License, version 3 or later](LICENSE) (GPL-3.0-or-later). Third-party components retain their respective licences.

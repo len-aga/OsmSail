@@ -13,7 +13,7 @@ else
     export RPM_CONFIGDIR="$tools/usr/lib/rpm"
 fi
 mkdir -p "$build/SOURCES" "$build/harbour-osmsail-0.1.0" "$project/dist"
-cp -R "$project"/README.md "$project"/qml "$project"/python "$project"/tools \
+cp -R "$project"/README.md "$project"/LICENSE "$project"/qml "$project"/python "$project"/tools \
     "$project"/routing "$project"/icons "$project"/rpm "$build/harbour-osmsail-0.1.0/"
 tar -C "$build" --exclude=__pycache__ --exclude='*.pyc' \
     -czf "$build/SOURCES/harbour-osmsail-0.1.0.tar.gz" harbour-osmsail-0.1.0
