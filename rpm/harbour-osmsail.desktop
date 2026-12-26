@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=OsmSail
+Icon=harbour-osmsail
+Exec=/usr/bin/sailfish-qml harbour-osmsail
+Terminal=false
+X-Nemo-Application-Type=generic
+
+[X-Sailjail]
+Sandboxing=Disabled

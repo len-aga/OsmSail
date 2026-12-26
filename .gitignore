@@ -1,0 +1,7 @@
+/dist/
+__pycache__/
+*.pyc
+*.rpm
+*.pmtiles
+*.sqlite
+*.osm.pbf
