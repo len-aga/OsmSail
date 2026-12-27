@@ -24,6 +24,12 @@ class MapLibrePreviewTest(unittest.TestCase):
             archive.return_value.bounds = [7, 47, 11, 50]
             layers = {layer["id"]: layer for layer in live_style(48.9, str(path))["layers"]}
 
+        buildings = layers["buildings-3d"]
+        self.assertEqual(buildings["source"], "regional")
+        self.assertEqual(buildings["source-layer"], "buildings")
+        self.assertEqual(buildings["paint"]["fill-extrusion-height"], 9)
+        self.assertEqual(buildings["layout"]["visibility"], "none")
+        self.assertEqual(layers["regional-buildings"]["type"], "fill")
         self.assertEqual(layers["regional-forest-pattern"]["paint"]["fill-pattern"], "forest-pattern")
         self.assertEqual(layers["regional-fields-pattern"]["paint"]["fill-pattern"], "fields-pattern")
         self.assertGreater(layers["regional-road-0"]["paint"]["line-width"][-1],

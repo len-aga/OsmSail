@@ -1,6 +1,6 @@
 Name: harbour-osmsail
 Version: 0.1.0
-Release: 11
+Release: 12
 Summary: Offline maps and navigation for Sailfish OS
 License: GPL-3.0-or-later
 Source0: %{name}-%{version}.tar.gz

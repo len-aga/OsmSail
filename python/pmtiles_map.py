@@ -349,6 +349,12 @@ def style(path, base):
         "minzoom": archive.minimum, "maxzoom": archive.maximum,
         "bounds": archive.bounds, "attribution": "© OpenStreetMap contributors",
     }
+    # Shortbread buildings provide footprints, so use a nominal height.
+    buildings = next(layer for layer in base["layers"] if layer["id"] == "buildings-3d")
+    buildings.update({"source": "regional", "source-layer": "buildings"})
+    buildings.pop("filter")
+    buildings["paint"]["fill-extrusion-height"] = 9
+
     layers = []
     for name, kind, color in (
         ("land", "fill", "#e7eadb"), ("water_polygons", "fill", "#9acde5"),
