@@ -1,10 +1,11 @@
 """Cloud routing adapters returning the navigation controller's route format."""
+import directions
 import json
 import math
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
-from obf_map import WORLD, project
+from map_geometry import WORLD, project
 from navigation_preferences import read
 
 PROFILES = {
@@ -14,7 +15,7 @@ PROFILES = {
 
 
 def plan(provider, profile, coordinates, timeout, language="de"):
-    language = "en" if language == "en" else "de"
+    language = language if language in directions.LOCALES else "en"
     key = read().get(provider + "_key")
     if not key:
         return {"error": "Für diesen Routenplaner fehlt der API-Schlüssel."}
@@ -56,7 +57,7 @@ def convert(provider, profile, data, language="de"):
             for step in segment["steps"]:
                 finish = step["type"] == 10
                 via = finish and leg < len(segments) - 1
-                raw.append((step["way_points"][0], f"{'Waypoint' if language == 'en' else 'Zwischenziel'} {leg + 1}" if via
+                raw.append((step["way_points"][0], f"{directions.WAYPOINT.get(language, 'Waypoint')} {leg + 1}" if via
                             else step["instruction"], finish and not via, via))
         summary = route["properties"]["summary"]
         distance, duration = summary["distance"], summary["duration"]

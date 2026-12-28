@@ -4,8 +4,7 @@ import json
 import math
 from pathlib import Path
 
-from obf_map import MARKERS, MAX_FEATURES, MAX_POINTS, WORLD, coverage, map_paths, overlap, preview, project, unproject
-from poi_search import map_fuel_rows, map_parking_rows
+from map_geometry import MARKERS, WORLD, project, unproject
 from terrain import frame as terrain_frame
 
 
@@ -90,7 +89,7 @@ def terrain_features(x, y, zoom, width, height, contours, hillshade):
             polygons.append([[coordinate(px, py), coordinate(right, py), coordinate(right, bottom),
                               coordinate(px, bottom), coordinate(px, py)]])
         features.append({"type": "Feature", "properties": {"kind": "shade",
-                         "opacity": abs(tone) * .045, "color": "#30251a" if tone < 0 else "#fff8e8"},
+                         "opacity": abs(tone) * (.014 if tone < 0 else .019), "color": "#30251a" if tone < 0 else "#fff8e8"},
                          "geometry": {"type": "MultiPolygon", "coordinates": polygons}})
     for level, major, points in terrain["contours"]:
         lines = [[coordinate(*points[i:i + 2]), coordinate(*points[i + 2:i + 4])]
@@ -121,21 +120,21 @@ def style(latitude=48.918, live=False):
     }
     layers = [{"id": "background", "type": "background", "paint": {"background-color": "#f4f0e7"}}]
     for kind, color in AREAS.items():
-        layers.append({"id": kind, "type": "fill", "source": "obf",
+        layers.append({"id": kind, "type": "fill", "source": "overlays",
                        "filter": ["==", "kind", kind], "paint": {"fill-color": color}})
         if kind == "building":
             layers[-1]["paint"]["fill-outline-color"] = "#a99c8b"
         if live and kind in ("forest", "fields"):
-            layers.append({"id": kind + "-pattern", "type": "fill", "source": "obf", "minzoom": 13,
+            layers.append({"id": kind + "-pattern", "type": "fill", "source": "overlays", "minzoom": 13,
                            "filter": ["==", "kind", kind],
                            "paint": {"fill-pattern": kind + "-pattern", "fill-antialias": False}})
     if live:
         layers.extend([
-            {"id": "terrain-shade", "type": "fill", "source": "obf", "filter": ["==", "kind", "shade"],
-             "paint": {"fill-color": ["get", "color"], "fill-opacity": ["get", "opacity"]}},
-            {"id": "terrain-contours", "type": "line", "source": "obf", "filter": ["==", "kind", "contour"],
-             "paint": {"line-color": "#9d784f", "line-opacity": 0.6,
-                       "line-width": ["case", ["==", ["get", "major"], True], 1.4, 0.7]}},
+            {"id": "terrain-shade", "type": "fill", "source": "overlays", "filter": ["==", "kind", "shade"],
+             "paint": {"fill-color": ["get", "color"], "fill-opacity": ["get", "opacity"], "fill-antialias": False}},
+            {"id": "terrain-contours", "type": "line", "source": "overlays", "filter": ["==", "kind", "contour"],
+             "paint": {"line-color": "#805b3d", "line-opacity": 0.8,
+                       "line-width": ["case", ["==", ["get", "major"], True], 1.9, 0.95]}},
         ])
     for kind, (color, width) in LINES.items():
         if kind in ROAD_WIDTHS:
@@ -143,18 +142,18 @@ def style(latitude=48.918, live=False):
         paint = {"line-color": color, "line-width": width}
         if kind == "path":
             paint.update({"line-width": zoom_width(1, 1, latitude), "line-dasharray": [3, 2]})
-        layers.append({"id": kind, "type": "line", "source": "obf",
+        layers.append({"id": kind, "type": "line", "source": "overlays",
                        "filter": ["==", "kind", kind], "layout": {"line-join": "round"},
                        "paint": paint})
     layers.extend([
-        {"id": "test-route", "type": "line", "source": "obf", "filter": ["==", "kind", "route"],
+        {"id": "test-route", "type": "line", "source": "overlays", "filter": ["==", "kind", "route"],
          "layout": {"line-cap": "round", "line-join": "round"},
          "paint": {"line-color": "#2468dc", "line-width": zoom_width(3.5, 1.75, latitude), "line-opacity": 0.88}},
-        {"id": "buildings-3d", "type": "fill-extrusion", "source": "obf", "minzoom": 16,
+        {"id": "buildings-3d", "type": "fill-extrusion", "source": "overlays", "minzoom": 16,
          "filter": ["==", "kind", "building"], "layout": {"visibility": "none"},
          "paint": {"fill-extrusion-color": "#bd9d81", "fill-extrusion-height": ["get", "height"],
                    "fill-extrusion-opacity": 0.30}},
-        {"id": "street-names", "type": "symbol", "source": "obf", "minzoom": 15,
+        {"id": "street-names", "type": "symbol", "source": "overlays", "minzoom": 15,
          "filter": ["all", ["in", "kind", "road", "main", "motorway"], ["!=", "name", ""]],
          "layout": {"symbol-placement": "line-center", "text-field": "{name}",
                     "text-rotation-alignment": "map", "text-pitch-alignment": "map",
@@ -166,7 +165,7 @@ def style(latitude=48.918, live=False):
     for kind, color, zoom in (("motorway", "#ffffff", 11), ("rural", "#252a32", 13)):
         layers.append({
             "id": "road-shields-" + kind, "type": "symbol",
-            "source": "road-shields" if live else "obf", "minzoom": zoom,
+            "source": "road-shields" if live else "overlays", "minzoom": zoom,
             "filter": ["==", "shield", kind],
             "layout": {"symbol-placement": "point" if live else "line", "symbol-spacing": 850,
                        "text-field": "{ref}", "text-font": ["Noto Sans Regular"], "text-size": 29,
@@ -176,17 +175,19 @@ def style(latitude=48.918, live=False):
                        "icon-rotation-alignment": "viewport", "icon-pitch-alignment": "viewport"},
             "paint": {"text-color": color},
         })
-    sources = {"obf": empty_source()}
+    sources = {"overlays": empty_source()}
     if live:
-        sources.update({name: empty_source() for name in ("active-route", "cameras", "incidents", "dwd-alerts", "route-markers", "road-shields")})
+        sources.update({name: empty_source() for name in ("active-route", "moving-fix", "terrain-lines", "cameras", "incidents", "dwd-alerts", "route-markers", "road-shields")})
         route = next(layer for layer in layers if layer["id"] == "test-route")
         route.update({"id": "active-route", "source": "active-route"})
+        layers.insert(layers.index(route), dict(route, id="route-leading-segment", source="moving-fix"))
+        next(layer for layer in layers if layer["id"] == "terrain-contours")["source"] = "terrain-lines"
         street_names = next(layer for layer in layers if layer["id"] == "street-names")
         layers.remove(street_names)
         layers.insert(layers.index(route) + 1, street_names)
         poi_kinds = ["food", "pharmacy", "transit", "culture"]
         layers.extend([
-            {"id": "poi-signs", "type": "symbol", "source": "obf", "minzoom": 14,
+            {"id": "poi-signs", "type": "symbol", "source": "overlays", "minzoom": 14,
              "filter": ["in", "kind", "parking", "fuel"],
              "layout": {"icon-image": ["case", ["==", ["get", "kind"], "parking"],
                                        ["match", ["get", "parking_type"], "garage", "poi-parking-garage",
@@ -195,41 +196,41 @@ def style(latitude=48.918, live=False):
                                        ["==", ["coalesce", ["get", "fuel_logo"], ""], ""], "poi-fuel",
                                        ["concat", "poi-fuel-", ["to-string", ["get", "fuel_logo"]]]],
                         "icon-pitch-alignment": "viewport", "icon-rotation-alignment": "viewport",
-                        "icon-size": 1.60, "icon-allow-overlap": True, "icon-ignore-placement": True}},
-            {"id": "dkv-badges", "type": "symbol", "source": "obf", "minzoom": 14,
+                        "icon-size": 1.90, "icon-allow-overlap": True, "icon-ignore-placement": True}},
+            {"id": "dkv-badges", "type": "symbol", "source": "overlays", "minzoom": 14,
              "filter": ["all", ["==", "kind", "fuel"], ["==", "dkv", True]],
              "layout": {"icon-image": "dkv-badge", "icon-size": 1.12, "icon-offset": [31, -18],
                         "icon-pitch-alignment": "viewport", "icon-rotation-alignment": "viewport",
                         "icon-allow-overlap": True, "icon-ignore-placement": True}},
-            {"id": "map-place-names", "type": "symbol", "source": "obf",
+            {"id": "map-place-names", "type": "symbol", "source": "overlays",
              "filter": ["==", "kind", "place"],
              "layout": {"text-field": "{name}",
                         "text-size": ["match", ["get", "rank"], 0, 52, 1, 43, 2, 35, 29],
                         "symbol-sort-key": ["get", "rank"], "text-padding": 6,
                         "text-font": ["Noto Sans Regular"]},
              "paint": {"text-color": "#222933", "text-halo-color": "#fff", "text-halo-width": 3}},
-            {"id": "house-numbers", "type": "symbol", "source": "obf", "minzoom": 17.5,
+            {"id": "house-numbers", "type": "symbol", "source": "overlays", "minzoom": 17.5,
              "filter": ["==", "kind", "number"],
              "layout": {"text-field": "{name}", "text-size": ["interpolate", ["linear"], ["zoom"], 17.5, 28, 20, 34], "text-padding": 1,
                         "text-rotation-alignment": "viewport", "text-pitch-alignment": "viewport",
                         "text-font": ["Noto Sans Regular"]},
              "paint": {"text-color": "#463d36", "text-halo-color": "#463d36", "text-halo-width": 0.85}},
-            {"id": "poi-shadow", "type": "circle", "source": "obf", "minzoom": 14,
+            {"id": "poi-shadow", "type": "circle", "source": "overlays", "minzoom": 14,
              "filter": ["in", "kind", *poi_kinds],
              "paint": {"circle-radius": 37, "circle-color": "#47351b", "circle-opacity": 0.30,
                        "circle-blur": 0.35, "circle-translate": [1, 3]}},
-            {"id": "poi", "type": "circle", "source": "obf", "minzoom": 14,
+            {"id": "poi", "type": "circle", "source": "overlays", "minzoom": 14,
              "filter": ["in", "kind", *poi_kinds],
              "paint": {"circle-radius": 35, "circle-stroke-width": 3, "circle-stroke-color": "#fff7e6",
                        "circle-color": ["match", ["get", "kind"], "food", "#ba6135", "pharmacy", "#ad4876",
                                         "transit", "#35869e", "#428e59"]}},
-            {"id": "poi-symbol", "type": "symbol", "source": "obf", "minzoom": 14,
+            {"id": "poi-symbol", "type": "symbol", "source": "overlays", "minzoom": 14,
              "filter": ["in", "kind", *poi_kinds],
              "layout": {"text-field": ["match", ["get", "kind"], "food", "G",
                                       "pharmacy", "+", "transit", "H", "K"],
                         "text-font": ["Noto Sans Regular"], "text-size": 36, "text-allow-overlap": True},
              "paint": {"text-color": "#fff"}},
-            {"id": "fixed-camera-symbol", "type": "symbol", "source": "obf", "minzoom": 13,
+            {"id": "fixed-camera-symbol", "type": "symbol", "source": "overlays", "minzoom": 13,
              "filter": ["==", "kind", "camera"],
              "layout": {**pin_layout, "icon-image": "osm-camera-pin", "icon-size": 1.78}},
             {"id": "online-cameras", "type": "circle", "source": "cameras", "minzoom": 12,
@@ -294,7 +295,7 @@ def style(latitude=48.918, live=False):
                        "filter": ["==", "kind", "destination"],
                        "paint": {"circle-radius": 11, "circle-color": "#c52c3b",
                                  "circle-stroke-color": "#fff", "circle-stroke-width": 3}})
-        layers.append({"id": "gps", "type": "circle", "source": "active-route",
+        layers.append({"id": "gps", "type": "circle", "source": "moving-fix",
                        "filter": ["==", "kind", "position"],
                        "paint": {"circle-radius": 9, "circle-color": "#0876d2",
                                  "circle-stroke-color": "#fff", "circle-stroke-width": 3}})
@@ -313,6 +314,26 @@ def live_style(latitude, path=""):
     return base
 
 
+def regional_overlays(path, latitude, longitude, zoom, width, height, hidden, contours, hillshade, tilted=False):
+    return {"points": regional_services(path, latitude, longitude, zoom, width, height, hidden),
+            "terrain": regional_terrain(latitude, longitude, zoom, width, height, contours, hillshade, tilted)}
+
+
+def regional_terrain(latitude, longitude, zoom, width, height, contours, hillshade, tilted=False):
+    if not (contours or hillshade):
+        return []
+    x, y = project(latitude, longitude)
+    terrain_zoom = max(8, min(20, int(zoom + 1.5)))
+    # Cover the rotated viewport and the much larger footprint of a tilted camera.
+    size = math.ceil(math.hypot(width, height) * (4 if tilted else 1.2) * 2 ** (terrain_zoom - zoom - 1))
+    return terrain_features(x, y, terrain_zoom, size, size, contours, hillshade)
+
+
+def contour_data(latitude, longitude, zoom, width, height, tilted):
+    features = regional_terrain(latitude, longitude, zoom, width, height, True, False, tilted)
+    return json.dumps({"type": "FeatureCollection", "features": features}, separators=(",", ":"), allow_nan=False)
+
+
 def regional_services(path, latitude, longitude, zoom, width, height, hidden):
     from pmtiles_map import services
     return services(path, latitude, longitude, zoom, width, height, hidden)
@@ -321,143 +342,6 @@ def regional_services(path, latitude, longitude, zoom, width, height, hidden):
 def regional_poi(path, zoom, latitude, longitude, pin_latitude, pin_longitude, hidden):
     from pmtiles_map import pick_poi
     return pick_poi(path, zoom, latitude, longitude, pin_latitude, pin_longitude, hidden)
-
-
-def visible_maps(preferred, pinned, x, y, zoom, width, height):
-    if pinned and preferred:
-        return [Path(preferred)]
-    units = WORLD / (256 * 2 ** zoom)
-    extent = (x - width * units / 2, x + width * units / 2,
-              y - height * units / 2, y + height * units / 2)
-    candidates = []
-    for path in map_paths(preferred):
-        try:
-            stat = path.stat()
-            west, east, north, south = coverage(path, stat.st_mtime_ns, stat.st_size)
-        except (OSError, ValueError, TypeError):
-            continue
-        if overlap(extent, (west, east, north, south)):
-            priority = (not (west <= x <= east and north <= y <= south), (east - west) * (south - north))
-            candidates.append((priority, path))
-    return [path for _, path in sorted(candidates)]
-
-
-def feature_priority(feature):
-    if feature[0] == "place":
-        return PLACE_PRIORITY.get(feature[3] if len(feature) > 3 else "", 7)
-    return 8 if feature[0] == "main" and len(feature) > 3 and feature[3] == "motorway" else 9
-
-
-def read_maps(paths, x, y, zoom, width, height, detailed, options, distribute=False):
-    features = []
-    seen = set()
-    error = ""
-    limited = False
-    total_points = 0
-    file_count = max(1, len(paths)) if distribute else 1
-    file_features = MAX_FEATURES // file_count
-    file_points = MAX_POINTS // file_count
-    for path in paths:
-        result = preview(str(path), x, y, zoom, width, height, details=detailed,
-                         include_road_type=True, **options)
-        error = error or result.get("error", "")
-        limited = limited or bool(result.get("limited"))
-        rows = result["features"]
-        if distribute:
-            rows = sorted(rows, key=feature_priority)
-        used, points = 0, 0
-        for row in rows:
-            kind, line, label, *_ = row
-            key = (kind, label, tuple(line))
-            if key in seen:
-                continue
-            size = len(line) // 2
-            if (used >= file_features or points + size > file_points
-                    or len(features) >= MAX_FEATURES or total_points + size > MAX_POINTS):
-                limited = True
-                if distribute:
-                    continue
-                return {"features": features, "limited": True, "error": error}
-            seen.add(key)
-            features.append(row)
-            used += 1
-            points += size
-            total_points += size
-    return {"features": features, "limited": limited, "error": error}
-
-
-
-def shield_points(features, center, zoom):
-    """Choose one nearby anchor per road reference, up to two per frame."""
-    candidates = {}
-    x, y = center
-    for feature in features:
-        props = feature["properties"]
-        reference = props.get("ref")
-        shield = props.get("shield")
-        if not reference or zoom < (12 if shield == "motorway" else 14):
-            continue
-        coords = feature["geometry"]["coordinates"]
-        for first, last in zip(coords, coords[1:]):
-            ax, ay = project(first[1], first[0])
-            bx, by = project(last[1], last[0])
-            dx, dy = bx - ax, by - ay
-            length = dx * dx + dy * dy
-            if not length:
-                continue
-            part = max(0.1, min(0.9, ((x - ax) * dx + (y - ay) * dy) / length))
-            px, py = ax + part * dx, ay + part * dy
-            distance = (x - px) ** 2 + (y - py) ** 2
-            if reference not in candidates or distance < candidates[reference][0]:
-                lat, lon = unproject(px, py)
-                candidates[reference] = (distance, [lon, lat], props)
-    nearest = sorted(candidates.values(), key=lambda candidate: candidate[0])[:2]
-    return [{"type": "Feature", "geometry": {"type": "Point", "coordinates": point},
-             "properties": props} for _, point, props in nearest]
-
-def viewport_rows(preferred, pinned, details, x, y, zoom, width, height):
-    paths = visible_maps(preferred, pinned, x, y, zoom, width, height)
-    overview = (set(AREAS) | set(LINES) | MARKERS) - {"building", "number"}
-    roads_and_places = {"main", "road", "place", "water", "river", "camera"}
-    arterial = {"main", "place", "camera"}
-    if zoom <= 14:
-        # Keep towns and major roads readable at a regional scale. Avoid
-        # parsing thousands of building polygons only to discard the frame.
-        place_types = {"city", "town"} if zoom <= 11 else {"city", "town", "village"}
-        regional = {"main", "place", "water", "river", "forest", "settlement", "camera"}
-        coarse = (max(6, zoom - 4), False, arterial)
-        if zoom <= 10 and len(paths) > 2:
-            passes = (coarse,)
-        elif zoom <= 11:
-            passes = ((max(6, zoom - 2), False, regional), coarse)
-        else:
-            passes = ((zoom, False, regional), (max(6, zoom - 2), False, roads_and_places), coarse)
-            if zoom >= 13:
-                # Keep secondary roads and land use at local map scales.
-                passes = ((zoom, details, overview),) + passes
-    else:
-        place_types = None
-        passes = ((zoom, details, set(AREAS) | set(LINES) | MARKERS),
-                  (zoom, details, overview),
-                  (max(6, zoom - 2), False, roads_and_places),
-                  (max(6, zoom - 4), False, arterial))
-    best = None
-    for index, (level, detailed, styles) in enumerate(passes):
-        # Keep the original geographic extent and normalized coordinates at
-        # lower detail levels, so routes and point hit testing stay aligned.
-        scale = 2 ** (level - zoom)
-        read_width, read_height = width * scale, height * scale
-        options = {"buildings_3d": zoom > 14 and index == 0, "styles": styles, "place_types": place_types}
-        result = read_maps(paths, x, y, level, read_width, read_height, detailed, options,
-                           distribute=index == len(passes) - 1)
-        if result["features"]:
-            best = result
-        if not result.get("limited") and (result["features"] or best is None):
-            break
-    if best is not None and not result["features"]:
-        result = best
-    result["paths"] = paths
-    return result
 
 
 def visible_poi_rows(rows, hidden):
@@ -476,25 +360,6 @@ def visible_poi_rows(rows, hidden):
             row = [kind, point, name, {**extra[0], "dkv": False}]
         result.append(row)
     return result
-
-
-def viewport(preferred, pinned, details, lat, lon, zoom, width, height, contours=False, hillshade=False, hidden_pois=None, *,
-             include_shields=True):
-    x, y = project(lat, lon)
-    result = viewport_rows(preferred, pinned, details, x, y, zoom, width, height)
-    rows = map_parking_rows(result["features"], x, y, zoom, width, height, result["paths"])
-    rows = map_fuel_rows(rows, x, y, zoom, width, height)
-    features = to_features(visible_poi_rows(rows, set(hidden_pois or [])), x, y, zoom, width, height,
-                           building_numbers=zoom + int(bool(details)) >= 19)
-    points = [{"point": feature["geometry"]["coordinates"], **feature["properties"]} for feature in features
-              if feature["geometry"]["type"] == "Point" and feature["properties"]["kind"] != "number"]
-    if contours or hillshade:
-        features.extend(terrain_features(x, y, zoom, width, height, contours, hillshade))
-    return {"data": json.dumps({"type": "FeatureCollection", "features": features}, separators=(",", ":")),
-            "points": points, "shields": shield_points(features, (x, y), zoom) if include_shields else [],
-            "error": result.get("error", "") if not features else "",
-            "count": len(features), "width": width, "height": height}
-
 
 
 def regional_map_at(preferred, latitude, longitude):

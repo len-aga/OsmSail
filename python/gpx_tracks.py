@@ -9,7 +9,7 @@ import re
 from tempfile import NamedTemporaryFile
 import xml.etree.ElementTree as ET
 
-from obf_map import WORLD, project, unproject
+from map_geometry import WORLD, project, unproject
 
 GPX = "http://www.topografix.com/GPX/1/1"
 MAX_BYTES = 16 * 1024 * 1024

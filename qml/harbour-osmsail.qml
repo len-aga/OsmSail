@@ -69,8 +69,11 @@ ApplicationWindow {
             Component {
                 id: library
                 MapLibraryPage {
+                    mapPage: map
+                    navigation: nav
                     preferredMap: map.preferredMap
                     pinnedMap: map.pinnedMap ? map.preferredMap : ""
+                    onIndexUpdated: if (map.preferredMap === path) map.reloadOfflineTiles()
                     onMapSelected: {
                         map.pinnedMap = !!path
                         map.preferredMap = path
@@ -89,6 +92,7 @@ ApplicationWindow {
             Component {
                 id: terrainDownloads
                 TerrainDownloadPage {
+                    navigation: nav
                     terrainView: map.terrainViewport()
                     onTerrainDownloaded: map.reloadOfflineTiles()
                 }

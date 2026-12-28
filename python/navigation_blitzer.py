@@ -10,7 +10,7 @@ from urllib.request import Request, urlopen
 
 from navigation_blitzer_categories import COLORS, HAZARD_TYPES, classify_marker, disabled_types, query_codes, selected_groups, type_id
 from navigation_camera_log import mobile_freshness
-from obf_map import WORLD, project, unproject
+from map_geometry import WORLD, project, unproject
 from road_info import nearest_segment, report_on_opposite_motorway
 
 MAX_REQUESTS = 4

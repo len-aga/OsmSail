@@ -4,14 +4,27 @@ import struct
 import sys
 import tempfile
 import unittest
+import zlib
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "python"))
 import terrain
-from obf_map import project
+from map_geometry import project
 
 
 class TerrainTest(unittest.TestCase):
+    def test_adjacent_shade_tiles_cover_both_sides_of_border(self):
+        with patch.object(terrain, "frame", return_value={"shade": [(-4, [0, 0, 128])]}) as sample:
+            for x in (17174, 17175):
+                png = terrain.shade_png(15, x, 11274)
+                pixels = zlib.decompress(png[41:-16])
+                self.assertEqual(len(pixels), 128 * 513)
+                self.assertEqual(pixels[4], pixels[512])
+                self.assertGreater(pixels[4], 0)
+            left, right = sample.call_args_list
+            self.assertEqual(right.args[0] - left.args[0], terrain.WORLD / 32768)
+
+
     def test_3d_buildings_default_off_and_preserve_saved_choice(self):
         with tempfile.TemporaryDirectory() as temp:
             preferences = Path(temp) / "terrain.json"
@@ -30,7 +43,8 @@ class TerrainTest(unittest.TestCase):
             with path.open("wb") as stream:
                 stream.truncate(min(terrain.SIZES))
             catalog = {entry["name"]: entry for entry in terrain.region_catalog()}
-            self.assertEqual(len(catalog), 16)
+            from terrain_regions import REGIONS
+            self.assertTrue(set(REGIONS).issubset(catalog))
             self.assertEqual(catalog["Berlin"]["present"], catalog["Berlin"]["total"])
             self.assertGreater(catalog["Brandenburg"]["present"], 0)
             with patch.object(terrain, "urlopen") as request:

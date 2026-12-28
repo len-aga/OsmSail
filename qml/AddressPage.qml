@@ -42,11 +42,11 @@ Page {
                 return
             }
             if (!result || result.error) {
-                page.status = result && result.error ? result.error : "Ortssuche fehlgeschlagen."
+                page.status = result && result.error ? page.navigation.translatedError(result.error) : page.navigation.tr("Ortssuche fehlgeschlagen.", "Place search failed.")
                 return
             }
             page.suggestions = result.results
-            page.status = result.results.length ? "" : "Keine passenden Orte gefunden."
+            page.status = result.results.length ? "" : page.navigation.tr("Keine passenden Orte gefunden.", "No matching places found.")
         })
     }
 
@@ -138,7 +138,7 @@ Page {
             var selected = field === "street" && street.text.trim() === "" ? page.placeChoice
                          : field === "number" && number.text.trim() === "" ? page.streetChoice : null
             if (selected) {
-                page.suggestions = [{label: selected.label + " auf Karte anzeigen", destination: selected}]
+                page.suggestions = [{label: selected.label + page.navigation.tr(" auf Karte anzeigen", " show on map"), destination: selected}]
                 return
             }
             var revision = page.suggestionRevision
@@ -164,8 +164,7 @@ Page {
         id: python
         Component.onCompleted: {
             addImportPath(Qt.resolvedUrl("../python"))
-            importModule("pmtiles_search", function() {})
-            importModule("offline_address", function() {
+            importModule("pmtiles_search", function() {
                 importModule("navigation", function() {
                     importModule("poi_search", function() {
                         page.ready = true
@@ -180,7 +179,7 @@ Page {
         onError: {
             page.searching = false
             page.suggestionLoading = false
-            page.status = "Adresssuche konnte nicht gestartet werden."
+            page.status = page.navigation.tr("Adresssuche konnte nicht gestartet werden.", "Could not start address search.")
         }
     }
 
@@ -210,7 +209,7 @@ Page {
             TextSwitch {
                 id: onlineSearch
                 text: page.localized("Online suchen", "Search online")
-                description: page.poiMode ? "Namen und Kategorien über Photon suchen" : "Suche außerhalb heruntergeladener Regionen"
+                description: page.poiMode ? page.navigation.tr("Namen und Kategorien über Photon suchen", "Search names and categories using Photon") : page.navigation.tr("Suche außerhalb heruntergeladener Regionen", "Search outside downloaded regions")
                 enabled: !page.searching && (!page.poiMode || !dkvOnly.checked)
                 onCheckedChanged: {
                     matches.clear()
@@ -233,7 +232,7 @@ Page {
                 width: parent.width
                 label: page.localized("Name oder Kategorie", "Name or category")
                 placeholderText: dkvOnly.checked ? page.localized("Tankstellenname oder Ort (optional)", "Fuel station name or town (optional)")
-                                                 : "z. B. Tankstellen, Aldi oder Würmtal Gaststätte"
+                                                 : page.navigation.tr("z. B. Tankstellen, Aldi oder Würmtal Gaststätte", "For example, fuel stations, Aldi or a restaurant")
                 onTextChanged: page.poiEdited()
                 EnterKey.enabled: dkvOnly.checked || text.trim().length >= 3
                 EnterKey.onClicked: page.searchPois()
@@ -302,7 +301,7 @@ Page {
                 id: useMapCenter
                 visible: !page.plannerSearch
                 text: page.localized("Route ab Kartenmitte testen", "Preview route from map centre")
-                description: "Vorschau ohne GPS-Fix"
+                description: page.navigation.tr("Vorschau ohne GPS-Fix", "Preview without GPS")
             }
             Button {
                 id: searchButton
@@ -326,13 +325,13 @@ Page {
                     python.call(offline ? "pmtiles_search.search_installed" : "navigation.search", args, function(result) {
                         page.searching = false
                         if (!result || result.error) {
-                            page.status = result && result.error ? result.error : "Adresssuche fehlgeschlagen."
+                            page.status = result && result.error ? page.navigation.translatedError(result.error) : page.navigation.tr("Adresssuche fehlgeschlagen.", "Address search failed.")
                             return
                         }
                         for (var i = 0; i < result.results.length; i++)
                             matches.append(result.results[i])
                         if (matches.count === 0)
-                            page.status = "Keine passende Adresse gefunden."
+                            page.status = page.navigation.tr("Keine passende Adresse gefunden.", "No matching address found.")
                     })
                 }
             }
@@ -341,8 +340,8 @@ Page {
                 width: parent.width - 2 * x
                 text: page.status !== "" ? page.status
                     : page.poiMode ? (page.searching ? page.localized("Suche läuft …", "Searching …") : dkvOnly.checked ? "DKV-Offline-Liste bis 25 km um die Kartenmitte" : page.useOnlineSearch
-                      ? "Online-Suche über Photon" : "Offline-Suche bis 25 km um die Kartenmitte")
-                    : page.useOnlineSearch ? "Online-Adresssuche über Photon" : "Offline-Suche in den lokalen Karten"
+                      ? page.navigation.tr("Online-Suche über Photon", "Online search using Photon") : page.navigation.tr("Offline-Suche bis 25 km um die Kartenmitte", "Offline search within 25 km of the map centre"))
+                    : page.useOnlineSearch ? page.navigation.tr("Online-Adresssuche über Photon", "Online address search using Photon") : page.navigation.tr("Offline-Suche in den lokalen Karten", "Offline search in local maps")
                 wrapMode: Text.Wrap
                 color: Theme.secondaryColor
                 font.pixelSize: Theme.fontSizeSmall
@@ -356,7 +355,7 @@ Page {
                         x: Theme.horizontalPageMargin
                         width: parent.width - 2 * x
                         anchors.verticalCenter: parent.verticalCenter
-                        text: model.label + (model.exact ? "" : " · Hausnummer nicht bestätigt")
+                        text: model.label + (model.exact ? "" : page.navigation.tr(" · Hausnummer nicht bestätigt", " · house number not confirmed"))
                         elide: Text.ElideRight
                     }
                 }

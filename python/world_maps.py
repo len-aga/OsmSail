@@ -33,6 +33,7 @@ def catalog():
 def regions(index):
     items = {feature["properties"]["id"]: feature["properties"] for feature in index["features"]}
     entries = []
+    groups = {item.get("parent") for item in items.values()}
     for key, item in items.items():
         url = urlsplit(item.get("urls", {}).get("pbf", ""))
         if url.scheme != "https" or url.netloc != "download.geofabrik.de" or not url.path.endswith(".osm.pbf"):
@@ -45,7 +46,8 @@ def regions(index):
             parents.append(items[parent]["name"])
             parent = items[parent].get("parent")
         parents.reverse()
-        entries.append({"key": key, "name": item["name"], "group": " › ".join(parents), "url": url.geturl()})
+        entries.append({"key": key, "name": item["name"], "group": " › ".join(parents),
+                        "parent": item.get("parent", ""), "branch": key in groups, "url": url.geturl()})
     return sorted(entries, key=lambda row: (row["group"].casefold(), row["name"].casefold()))
 
 
@@ -73,17 +75,45 @@ def read_job():
         return {}
 
 
+def build_steps(job):
+    """Report the current region only, including after a UI restart."""
+    stage = job.get("stage")
+    if not job.get("key") or not stage:
+        return []
+    steps = ["OSM-Rohdaten herunterladen"]
+    if job.get("routing_only"):
+        steps.append("Routingindex erstellen")
+    elif job.get("rebuild"):
+        steps.append("Offline-POIs indexieren")
+    else:
+        if job.get("include_routing", True):
+            steps.append("Routingindex erstellen")
+        steps.extend(["Karte erzeugen", "Offline-Adressindex erstellen",
+                      "Offline-Ortsindex erstellen", "Offline-POIs indexieren", "Karte und Adressindex installieren"])
+    if stage in ("OSM-Daten einlesen", "Kartenobjekte erzeugen", "Kacheln komprimieren und schreiben"):
+        stage = "Karte erzeugen"
+    result = next((r for r in job.get("results", []) if r["key"] == job["key"]), {})
+    done = bool(result.get("path"))
+    failed = bool(result.get("error") or job.get("error"))
+    current = steps.index(stage) if stage in steps else -1
+    return [{"label": label, "state": "done" if done or i < current else
+             "waiting" if i != current else "failed" if failed else "active"}
+            for i, label in enumerate(steps)]
+
+
 def job_status():
     job = read_job()
     if job.get("running"):
         active = subprocess.run(["systemctl", "--user", "is-active", "--quiet", UNIT]).returncode == 0
         if not active:
             job.update(running=False, error="Die Kartenerstellung wurde unterbrochen.")
+    job["steps"] = build_steps(job)
     job["installed"] = [path.stem for path in map_folder().glob("*.pmtiles")]
     return job
 
 
-def start_job(keys):
+def start_job(keys, hidden=None, rebuild=False, routing_only=False, include_routing=True):
+    rebuild = rebuild or routing_only
     if not keys or not all(isinstance(key, str) and re.fullmatch(r"[a-z0-9][a-z0-9_-]*", key, re.I)
                            for key in keys):
         return {"error": "Ungültige Kartenauswahl."}
@@ -93,8 +123,8 @@ def start_job(keys):
         current = job_status()
         if current.get("running"):
             return current
-        job = {"keys": list(dict.fromkeys(keys)), "running": True, "started": time.time(),
-               "stage": "Kartenerstellung starten", "results": []}
+        job = {"keys": list(dict.fromkeys(keys)), "excluded": hidden or [], "rebuild": rebuild, "routing_only": routing_only, "running": True, "started": time.time(),
+               "include_routing": bool(include_routing), "stage": "Kartenerstellung starten", "results": []}
         write_job(job)
         try:
             subprocess.run(["systemd-run", "--user", "--collect", "--unit=" + UNIT,
@@ -177,9 +207,11 @@ def run_job():
             stage_started = None
             job.update(key=key, position=index)
             progress("Katalog prüfen")
-            result = build(key, progress)
+            result = (build(key, progress, job["excluded"], job.get("rebuild", False), job.get("routing_only", False),
+                            job.get("include_routing", True))
+                      if "excluded" in job else build(key, progress))
             record_stage(time.monotonic())
-            if "path" in result:
+            if "path" in result and not job.get("rebuild"):
                 history[key] = {stage: round(seconds, 1) for stage, seconds in durations.items()}
                 history[key]["_input_bytes"] = input_bytes
                 write_job(history, history_path)
@@ -194,21 +226,27 @@ def run_job():
         write_job(job)
 
 
-def build(key, report=lambda *_: None):
+def build(key, report=lambda *_: None, hidden=None, rebuild=False, routing_only=False, include_routing=True):
+    rebuild = rebuild or routing_only
     indexer = Path(__file__).resolve().parent.parent / "tools/build-address-index.py"
     if not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", key, re.I):
         return {"error": "Ungültige Region."}
     folder = map_folder().resolve()
     target = folder / (key + ".pmtiles")
     addresses = target.with_suffix(".addresses.sqlite")
+    routing = target.with_suffix(".routing.sqlite")
     pois = target.with_suffix(".pois.sqlite")
-    if target.exists() or addresses.exists() or pois.exists():
+    if rebuild and not target.is_file():
+        return {"error": "Region nicht gefunden."}
+    if not rebuild and (target.exists() or addresses.exists() or pois.exists() or routing.exists()):
         return {"error": "Karte oder Adressindex ist bereits vorhanden."}
     report("Katalog prüfen")
     listing = catalog()
     entry = next((entry for entry in listing.get("entries", []) if entry["key"] == key), None)
     if entry is None:
         return {"error": listing.get("error", "Region nicht gefunden.")}
+    if entry.get("branch") and not rebuild:
+        return {"error": "Ungültige Kartenauswahl."}
     started = time.monotonic()
     try:
         runtime = ensure_runtime(report)
@@ -229,44 +267,69 @@ def build(key, report=lambda *_: None):
                     if now - last_report >= 0.25:
                         report("OSM-Rohdaten herunterladen", count, total)
                         last_report = now
-            archive = work / "region.pmtiles"
-            report("Karte erzeugen")
-            with subprocess.Popen(
-                [str(generator), "shortbread", "--osm-path=" + str(extract),
-                 "--output=" + str(archive), "--storage=mmap", "--threads=4"],
-                cwd=runtime, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-            ) as process:
-                phases = {"osm_pass1": "OSM-Daten einlesen", "osm_pass2": "Kartenobjekte erzeugen",
-                          "archive": "Kacheln komprimieren und schreiben"}
-                last = ""
-                for line in process.stdout:
-                    phase = next((label for key, label in phases.items() if f"[{key}]" in line), "")
-                    if phase and phase != last:
-                        report(phase)
-                        last = phase
-                if process.wait():
-                    raise ValueError("Planetiler konnte die Karte nicht erzeugen.")
-            report("Offline-Adressindex erstellen")
-            subprocess.run([sys.executable if Path(sys.executable).name.startswith("python") else "/usr/bin/python3",
-                            str(indexer), str(extract), str(work / "addresses.sqlite")],
-                           env=dict(os.environ, PYTHONPATH=os.pathsep.join(map(str, (runtime / "wheel", indexer.parent.parent / "python")))),
-                           check=True)
-            report("Offline-Ortsindex erstellen")
-            subprocess.run(["/usr/bin/python3", str(indexer.with_name("build-place-index.py")),
-                            str(extract), str(work / "addresses.sqlite")],
-                           env=dict(os.environ, PYTHONPATH=os.pathsep.join(map(str, (runtime / "wheel", indexer.parent.parent / "python")))),
-                           check=True)
+            if routing_only or (not rebuild and include_routing):
+                report("Routingindex erstellen")
+                script = Path(__file__).with_name("street_graph.py")
+                subprocess.run(["/usr/bin/python3", str(script), str(extract), str(work / "routing.sqlite")],
+                               env=dict(os.environ, PYTHONPATH=str(runtime / "wheel")), check=True)
+                if routing_only:
+                    if not target.is_file():
+                        raise ValueError("Region nicht gefunden.")
+                    (work / "routing.sqlite").replace(routing)
+                    return {"path": str(target), "seconds": round(time.monotonic() - started)}
+            if not rebuild:
+                archive = work / "region.pmtiles"
+                report("Karte erzeugen")
+                with subprocess.Popen(
+                    [str(generator), "shortbread", "--osm-path=" + str(extract),
+                     "--output=" + str(archive), "--storage=mmap", "--threads=4"],
+                    cwd=runtime, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                ) as process:
+                    phases = {"osm_pass1": "OSM-Daten einlesen", "osm_pass2": "Kartenobjekte erzeugen",
+                              "archive": "Kacheln komprimieren und schreiben"}
+                    last = ""
+                    for line in process.stdout:
+                        phase = next((label for key, label in phases.items() if f"[{key}]" in line), "")
+                        if phase and phase != last:
+                            report(phase)
+                            last = phase
+                    if process.wait():
+                        raise ValueError("Planetiler konnte die Karte nicht erzeugen.")
+                report("Offline-Adressindex erstellen")
+                subprocess.run([sys.executable if Path(sys.executable).name.startswith("python") else "/usr/bin/python3",
+                                str(indexer), str(extract), str(work / "addresses.sqlite")],
+                               env=dict(os.environ, PYTHONPATH=os.pathsep.join(map(str, (runtime / "wheel", indexer.parent.parent / "python")))),
+                               check=True)
+                report("Offline-Ortsindex erstellen")
+                subprocess.run(["/usr/bin/python3", str(indexer.with_name("build-place-index.py")),
+                                str(extract), str(work / "addresses.sqlite")],
+                               env=dict(os.environ, PYTHONPATH=os.pathsep.join(map(str, (runtime / "wheel", indexer.parent.parent / "python")))),
+                               check=True)
             report("Offline-POIs indexieren")
+            selection = work / "selection.json"
+            selection.write_text(json.dumps(hidden or []))
             subprocess.run(["/usr/bin/python3", str(indexer.with_name("build-poi-index.py")),
-                            str(extract), str(work / "pois.sqlite")],
+                            str(extract), str(work / "pois.sqlite"), str(selection)],
                            env=dict(os.environ, PYTHONPATH=os.pathsep.join(map(str, (runtime / "wheel", indexer.parent.parent / "python")))),
                            check=True)
+            if rebuild:
+                if not target.is_file():
+                    raise ValueError("Region nicht gefunden.")
+                (work / "pois.sqlite").replace(pois)
+                return {"path": str(target), "seconds": round(time.monotonic() - started)}
             report("Karte und Adressindex installieren")
             os.link(work / "addresses.sqlite", addresses)
             try:
                 os.link(work / "pois.sqlite", pois)
                 try:
-                    os.link(archive, target)
+                    if include_routing:
+                        os.link(work / "routing.sqlite", routing)
+                    try:
+                        os.link(archive, target)
+                    except OSError:
+                        if include_routing:
+                            routing.unlink()
+                        raise
                 except OSError:
                     pois.unlink()
                     raise

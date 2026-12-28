@@ -10,10 +10,11 @@ import os
 import struct
 from pathlib import Path
 import tempfile
+import zlib
 from urllib.request import urlopen
 
 from map_storage import SETTINGS, map_folder, write_setting
-from obf_map import WORLD, unproject
+from map_geometry import WORLD, project, unproject
 
 
 PREFERENCES = SETTINGS.with_name("terrain.json")
@@ -94,21 +95,19 @@ def installed_tile(path):
 
 
 def map_region_tiles(region):
-    from obf_map import coverage, map_paths
-    path = next((path for path in map_paths() if str(path) == region), None)
-    if path is None:
+    from pmtiles_map import Archive
+    path = Path(region)
+    if path.suffix != ".pmtiles" or path.resolve().parent != map_folder().resolve():
         return []
-    stat = path.stat()
-    left, right, top, bottom = coverage(path, stat.st_mtime_ns, stat.st_size)
-    return tiles_for((left, top, right, bottom))
+    west, south, east, north = Archive(path).bounds
+    return tiles_for((*project(north, west), *project(south, east)))
 
 
 def region_catalog():
     from terrain_regions import REGIONS
-    from obf_map import map_paths
-    entries = []
     regions = [(name, name, False) for name in REGIONS]
-    regions += [(str(path), path.stem.replace("_", " · "), True) for path in map_paths()]
+    entries = []
+    regions += [(str(path), path.stem.replace("_", " · "), True) for path in map_folder().resolve().glob("*.pmtiles")]
     for key, name, installed_map in regions:
         try:
             tiles = map_region_tiles(key) if installed_map else region_tiles(key)
@@ -225,15 +224,15 @@ def frame(x, y, zoom, width, height, contours, hillshade, relief=False):
 
     left, top, right, bottom = viewport(x, y, zoom, width, height)
     # Anchor sampling to the world grid so nearby frames reuse the same contour positions.
-    step = WORLD / (32 * 2 ** int(zoom))
+    step = WORLD / ((64 if hillshade else 32) * 2 ** int(zoom))
     # Bound drawing work on high resolution screens while keeping the grid world-aligned.
-    while max(right - left, bottom - top) / step > 128:
+    while max(right - left, bottom - top) / step > (256 if hillshade else 128):
         step *= 2
     cols = range(math.floor(left / step), math.ceil(right / step) + 1)
     rows = range(math.floor(top / step), math.ceil(bottom / step) + 1)
     shade = defaultdict(list)
     lines = defaultdict(list)
-    interval = 20 if zoom >= 15 else 50 if zoom >= 13 else 100
+    interval = 10 if zoom >= 16 else 20 if zoom >= 15 else 50 if zoom >= 13 else 100
     with ExitStack() as stack:
         tiles = {}
         for lat, lon in tiles_for((cols.start * step, rows.start * step,
@@ -272,7 +271,7 @@ def frame(x, y, zoom, width, height, contours, hillshade, relief=False):
                 south = (d + c - a - b) / (2 * meters)
                 # Lambertian illumination, 45° above the horizon from the northwest.
                 light = (0.7071 + 0.5 * (east + south)) / math.sqrt(1 + east ** 2 + south ** 2)
-                tone = max(-8, min(5, round((max(0, light) - 0.7071) * 15)))
+                tone = max(-20, min(12, round((max(0, light) - 0.7071) * 36)))
                 if tone:
                     if tone == previous_tone:
                         shade[tone][-1] += 1
@@ -284,3 +283,24 @@ def frame(x, y, zoom, width, height, contours, hillshade, relief=False):
                 contours_at(points, (a, b, c, d), interval, lines)
     return {"cell": [dx, dy], "shade": sorted(shade.items()), "relief": grid,
             "contours": [[level, level % (interval * 5) == 0, points] for level, points in sorted(lines.items())]}
+
+def shade_png(z, x, y):
+    """Render one XYZ tile on the global sampling grid, including its edge vertices."""
+    span = WORLD / (1 << z)
+    tile = frame((x + .5) * span, (y + .5) * span, z + 1, 512, 512, False, True)
+    side = 128
+    stride = 1 + side * 4
+    pixels = bytearray(side * stride)
+    for tone, runs in tile.get("shade", []):
+        color = b"\x30\x25\x1a" if tone < 0 else b"\xff\xf8\xe8"
+        pixel = color + bytes([round(255 * abs(tone) * (.014 if tone < 0 else .019))])
+        for px, py, count in zip(runs[::3], runs[1::3], runs[2::3]):
+            start = round(py * side) * stride + 1 + round(px * side) * 4
+            pixels[start:start + count * 4] = pixel * count
+
+    def chunk(name, data):
+        return struct.pack(">I", len(data)) + name + data + struct.pack(">I", zlib.crc32(name + data))
+
+    header = struct.pack(">IIBBBBB", side, side, 8, 6, 0, 0, 0)
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header)
+            + chunk(b"IDAT", zlib.compress(pixels, 1)) + chunk(b"IEND", b""))

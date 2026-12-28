@@ -45,7 +45,7 @@ MapboxMap {
     signal cameraSelected(var camera)
     signal cachePinSelected(var entry)
     signal poiSelected(var poi)
-    property var navigation
+    property var navigation: null
     property bool following: true
     property real scalePixels: 1
     property real followMarkerOffset: 0
@@ -54,17 +54,14 @@ MapboxMap {
     property bool resumeAfterGesture: false
     readonly property bool automaticZoom: following && !!navigation && navigation.guiding
     property var drawnRoute: null
-    property var drawnPosition: null
+    property int drawnStart: -1
+    property int drawnZoom: -1
     property var drawnDestination: null
     property bool drewGuidance: false
     property bool styleReady: false
     property bool styleLoading: false
-    property bool busy: false
-    property bool waiting: false
-    property var loadedArea: null
     property bool zoomingByGesture: false
     readonly property bool waitingForCamera: zoomingByGesture || gestures.pinchMode === "rotate" || cameraSettle.running
-    property var recentAreas: []
     property var overlayData: ({})
     property string message: ""
     property bool tilted: false
@@ -150,7 +147,7 @@ MapboxMap {
                 return
             }
             if (!style) {
-                message = "Kartenquelle konnte nicht geladen werden."
+                message = navigation.tr("Kartenquelle konnte nicht geladen werden.", "Could not load the map source.")
                 return
             }
             if (regionalArchive) {
@@ -164,12 +161,11 @@ MapboxMap {
                 }
             }
             style.glyphs = Qt.resolvedUrl("maplibre-font/").toString() + "{fontstack}/{range}.pbf"
+            var makiIcons = style.osmSailBadges || []
+            delete style.osmSailBadges
             map.styleJson = JSON.stringify(style)
-            var makiIcons = ["restaurant", "cafe", "shop", "hospital", "pharmacy", "bus",
-                             "museum", "lodging", "park", "charging-station", "information",
-                             "toilet", "marker", "bank", "school"]
             makiIcons.forEach(function(icon) {
-                map.addImagePath("maki-" + icon, Qt.resolvedUrl("poi-icons/maki/" + icon + ".png").toString())
+                map.addImagePath("maki-" + icon, Qt.resolvedUrl("poi-icons/badges/" + icon + ".png").toString())
             })
             regionalPoiLayers = style.layers.some(function(layer) { return layer.id === "regional-pois" })
             map.addImagePath("forest-pattern", Qt.resolvedUrl("map-patterns/forest.png").toString())
@@ -194,11 +190,11 @@ MapboxMap {
                 map.addImagePath("blitzer-pin-" + color,
                                  Qt.resolvedUrl("blitzer-pins/" + color + ".png").toString())
             })
-            loadedArea = null
-            recentAreas = []
             overlayData = ({})
             drawnRoute = null
-            drawnPosition = null
+            drawnStart = -1
+            resetRequests()
+            offlinePoints = []
             drawnDestination = null
             drewGuidance = false
             radarSignature = ""
@@ -207,6 +203,7 @@ MapboxMap {
             buildingFadeAnimation.stop()
             buildingFade = tilted && show3dBuildings ? 1 : 0
             styleReady = true
+            syncShade()
             syncRegionalPois()
             applyBuildingFade()
             if (buildingFade > 0)
@@ -270,30 +267,51 @@ MapboxMap {
     }
 
     readonly property bool rawFixVisible: !!navigation && !!navigation.fix
-    property real displayFixX: rawFixVisible ? navigation.fix.x : 0
-    property real displayFixY: rawFixVisible ? navigation.fix.y : 0
-    property bool animateRawFix: false
-    Behavior on displayFixX {
-        enabled: map.animateRawFix && map.rawFixVisible
-        NumberAnimation { duration: 850 }
+    property var fixFrom: null
+    property var fixTo: null
+    property double fixTime: 0
+    property real fixFraction: 1
+    property var lastShownFix: null
+    property bool wasMatched: false
+    NumberAnimation { id: glide; target: map; property: "fixFraction"; from: 0; to: 1 }
+    onFixFractionChanged: navigationUpdate.start()
+
+    function rawPosition() {
+        var next = navigation.fix
+        if (!next) return null
+        if (next !== fixTo || wasMatched) {
+            var now = Date.now()
+            var elapsed = now - fixTime
+            glide.stop()
+            fixFrom = lastShownFix
+            fixTo = next
+            fixTime = now
+            fixFraction = 1
+            if (fixFrom && elapsed < 5000 && elapsed >= 0 &&
+                    Math.abs(next.x - fixFrom.x) + Math.abs(next.y - fixFrom.y) < 50000) {
+                glide.duration = wasMatched ? 950 : Math.max(300, Math.min(1500, elapsed))
+                fixFraction = 0
+                glide.start()
+            }
+        }
+        if (!fixFrom || fixFraction >= 1) return next
+        return {x: fixFrom.x + (next.x - fixFrom.x) * fixFraction,
+                y: fixFrom.y + (next.y - fixFrom.y) * fixFraction}
     }
-    Behavior on displayFixY {
-        enabled: map.animateRawFix && map.rawFixVisible
-        NumberAnimation { duration: 850 }
-    }
-    onRawFixVisibleChanged: {
-        if (rawFixVisible) Qt.callLater(function() { map.animateRawFix = map.rawFixVisible })
-        else animateRawFix = false
-    }
-    onDisplayFixXChanged: navigationUpdate.start()
-    onDisplayFixYChanged: navigationUpdate.start()
 
     function syncNavigation() {
         if (!styleReady || !navigation) return
         var route = navigation.route
         var destination = navigation.destination
-        var routePosition = navigation.guiding ? navigation.displayRoutePosition : null
-        var position = routePosition || (rawFixVisible ? {x: displayFixX, y: displayFixY} : null)
+        var routePosition = navigation.guiding && !navigation.offRoute ? navigation.displayRoutePosition : null
+        var position = routePosition || rawPosition()
+        if (routePosition || !position) {
+            glide.stop()
+            fixTime = routePosition ? Date.now() : 0
+            fixTo = null
+        }
+        wasMatched = !!routePosition
+        lastShownFix = position
         var point = position ? geographicPoint(position.x, position.y) : null
         if (following && point) {
             center = QtPositioning.coordinate(point[1], point[0])
@@ -305,24 +323,33 @@ MapboxMap {
             }
         }
 
-        if (route === drawnRoute && ((!position && !drawnPosition) || (position && drawnPosition
-                && position.x === drawnPosition.x && position.y === drawnPosition.y)) && destination === drawnDestination
-                && automaticZoom === drewGuidance)
-            return
+        // Move only the marker and the short link to the next route vertex.
+        var start = routePosition ? routePosition.index + 1
+                  : navigation.guiding ? Math.max(0, navigation.segment) : 0
+        var moving = []
+        if (point) {
+            moving.push({type: "Feature", properties: {kind: "position"},
+                         geometry: {type: "Point", coordinates: point}})
+            if (routePosition && route && start < route.path.length) {
+                var vertex = route.path[start]
+                moving.push({type: "Feature", properties: {kind: "route"},
+                             geometry: {type: "LineString", coordinates: [point, geographicPoint(vertex[0], vertex[1])]}})
+            }
+        }
+        showFeatures("moving-fix", moving)
+        var routeZoom = automaticZoom && routePosition ? Math.floor(zoomLevel) : -1
+        if (routeZoom === drawnZoom && route === drawnRoute && start === drawnStart && destination === drawnDestination
+                && automaticZoom === drewGuidance) return
         drawnRoute = route
-        drawnPosition = position
+        drawnZoom = routeZoom
+        drawnStart = start
         drawnDestination = destination
         drewGuidance = automaticZoom
         var features = []
-        if (point)
-            features.push({type: "Feature", properties: {kind: "position"},
-                           geometry: {type: "Point", coordinates: point}})
         if (destination && isFinite(destination.lon) && isFinite(destination.lat))
             features.push({type: "Feature", properties: {kind: "destination"},
                            geometry: {type: "Point", coordinates: [destination.lon, destination.lat]}})
         if (route && route.path.length > 1) {
-            var start = routePosition ? routePosition.index + 1
-                      : navigation.guiding ? navigation.segment : 0
             // Keep the entire route when browsing. While following, build only
             // the part that can approach the screen, even on a long route.
             var end = route.path.length
@@ -334,7 +361,7 @@ MapboxMap {
                     end++
                 end = Math.min(route.path.length, end + 1)
             }
-            var line = routePosition ? [point] : []
+            var line = []
             for (var index = start; index < end; index++)
                 line.push(geographicPoint(route.path[index][0], route.path[index][1]))
             if (line.length >= 2)
@@ -555,7 +582,7 @@ MapboxMap {
             if (radarAgain) radarRefresh.restart()
             if (!result || !result.tiles || !result.tiles.length) {
                 clearRadar()
-                radarStatus = result && result.error ? result.error : "Wetterradar zurzeit nicht verfügbar"
+                radarStatus = result && result.error ? navigation.translatedError(result.error) : "Wetterradar zurzeit nicht verfügbar"
                 return
             }
 
@@ -587,7 +614,7 @@ MapboxMap {
             flowBusy = false
             if (!styleReady || !flowEnabled) return
             if (!result || !result.source) {
-                flowMessage = result && result.error ? result.error : "Verkehrsdaten konnten nicht geladen werden."
+                flowMessage = result && result.error ? navigation.translatedError(result.error) : "Verkehrsdaten konnten nicht geladen werden."
                 return
             }
             map.addSource("traffic-flow", result.source)
@@ -607,131 +634,99 @@ MapboxMap {
         })
     }
 
-    function mercatorY(latitude) {
-        var radians = Math.max(-85.05112878, Math.min(85.05112878, latitude)) * Math.PI / 180
-        return Math.log(Math.tan(Math.PI / 4 + radians / 2)) / (2 * Math.PI)
+    property var poiFrame: null
+    property var contourFrame: null
+    property var pendingPoi: null
+    property var pendingContour: null
+
+    function resetRequests() {
+        pendingPoi = pendingContour = poiFrame = contourFrame = null
     }
 
-    function viewportKey(zoom) {
-        return JSON.stringify([preferredMap, pinnedMap, zoom, tilted, width, height,
-                               details, contours, hillshade, dkvRevision, hiddenPois])
+    function frameKey(terrain) {
+        return JSON.stringify([preferredMap, width, height, tilted, terrain ? contours :
+                               [fixedCameras, hiddenPois, zoomLevel >= 14, zoomLevel >= 16]])
     }
 
-    function coversViewport(area, key, longitude, y, worldPixels) {
-        if (!area || area.key !== key) return false
-        var dx = Math.abs(longitude - area.longitude) * worldPixels / 360
-        var dy = Math.abs(y - area.y) * worldPixels
-        // The extra ground visible in 3D depends on pitch. Keep the existing
-        // overlap budget in that view.
-        if (tilted) return dx < area.width * 0.23 && dy < area.height * 0.23
-
-        var angle = bearing * Math.PI / 180
-        var sin = Math.abs(Math.sin(angle)), cos = Math.abs(Math.cos(angle))
-        var scale = Math.pow(2, area.zoom - zoomLevel - 1)
-        var halfWidth = (width * cos + height * sin) * scale / 2
-        var halfHeight = (width * sin + height * cos) * scale / 2
-        var offset = automaticZoom ? Math.abs(followMarkerOffset) * height * scale : 0
-        var horizontalReserve = sin * offset + area.width * 0.04
-        var verticalReserve = cos * offset + area.height * 0.04
-        return dx < Math.max(area.width * 0.06, area.width / 2 - halfWidth - horizontalReserve)
-            && dy < Math.max(area.height * 0.06, area.height / 2 - halfHeight - verticalReserve)
-    }
-
-    function showViewport(area) {
-        loadedArea = area
-        offlinePoints = area.result.points || []
-        showFeatures("road-shields", area.result.shields || [])
-        map.updateSource("obf", {type: "geojson", data: area.result.data})
-        message = ""
-    }
-
-    function rememberViewport(area) {
-        var entries = recentAreas.filter(function(entry) {
-            return entry !== area && Date.now() - entry.loadedAt < 45000
-        })
-        if (area.result.data.length <= 1800000) entries.unshift(area)
-        recentAreas = entries.slice(0, 3)
+    function covered(frame, key, margin) {
+        if (!frame || frame.key !== key || Math.abs(frame.zoom - zoomLevel) > 0.22) return false
+        var degrees = 360 / (512 * Math.pow(2, frame.zoom))
+        return Math.abs(center.longitude - frame.lon) < width * degrees * margin &&
+               Math.abs(center.latitude - frame.lat) < height * degrees * margin * Math.cos(frame.lat * Math.PI / 180)
     }
 
     function request() {
         if (!styleReady || width < 1 || height < 1 || waitingForCamera) return
-        if (regionalArchive) {
-            var path = preferredMap
-            reader.call("maplibre_preview.regional_services", [path, center.latitude, center.longitude,
-                        zoomLevel, width, height,
-                        fixedCameras ? hiddenPois : hiddenPois.concat(["camera"])], function(points) {
-                if (!styleReady || path !== preferredMap || !points) return
-                offlinePoints = points
-                showFeatures("obf", points.map(function(point) {
-                    return {type: "Feature", geometry: {type: "Point", coordinates: point.point},
-                            properties: point}
-                }))
-            })
+        if (!regionalArchive) {
+            message = navigation.tr("Keine Offline-Karte hier.", "No offline map here.")
             return
         }
-        // MapLibre uses 512 logical pixels per tile, the OBF reader uses 256.
-        var zoom = Math.max(8, Math.min(20, Math.round(zoomLevel + 1)))
-        var latitude = center.latitude
-        var longitude = center.longitude
-        var y = mercatorY(latitude)
-        var worldPixels = 256 * Math.pow(2, zoom)
-        var key = viewportKey(zoom)
-        if (coversViewport(loadedArea, key, longitude, y, worldPixels)) return
-        var now = Date.now()
-        for (var index = 0; index < recentAreas.length; index++) {
-            var cached = recentAreas[index]
-            if (now - cached.loadedAt < 45000 && coversViewport(cached, key, longitude, y, worldPixels)) {
-                rememberViewport(cached)
-                showViewport(cached)
-                return
-            }
-        }
-        if (busy) {
-            waiting = true
-            return
-        }
-        busy = true
-        waiting = false
-        var nextArea = {key: key, zoom: zoom, longitude: longitude, y: y}
-        var diagonal = Math.sqrt(width * width + height * height)
-        var size = Math.ceil(Math.min(4400, Math.max(700, diagonal
-                   * (tilted ? 1.8 : 1.25) * Math.pow(2, zoom - zoomLevel - 1))))
-        reader.call("maplibre_preview.viewport", [preferredMap, pinnedMap, details,
-                    latitude, longitude, zoom, size, size, contours, hillshade, hiddenPois], function(result) {
-            busy = false
-            var liveZoom = Math.max(8, Math.min(20, Math.round(zoomLevel + 1)))
-            if (!styleReady || key !== viewportKey(liveZoom)) {
-                refresh.restart()
-                return
-            }
-            var currentLon = map.center.longitude
-            var currentY = mercatorY(map.center.latitude)
-            var alreadyCovered = coversViewport(loadedArea, key, currentLon, currentY, worldPixels)
-            if (result && result.count) {
-                nextArea.width = result.width
-                nextArea.height = result.height
-                nextArea.result = result
-                nextArea.loadedAt = Date.now()
-                rememberViewport(nextArea)
-                if (alreadyCovered || waitingForCamera) return
-                if (Math.abs(currentLon - longitude) * worldPixels / 360 > result.width / 2
-                        || Math.abs(currentY - y) * worldPixels > result.height / 2) {
-                    refresh.start()
-                    return
+        message = ""
+        var key = frameKey(false)
+        var frame = {key: key, lat: center.latitude, lon: center.longitude, zoom: zoomLevel}
+        if (zoomLevel < 14) {
+            pendingPoi = poiFrame = null
+            offlinePoints = []
+            showFeatures("overlays", [])
+        } else if (!pendingPoi && !covered(poiFrame, key, 0.23)) {
+            pendingPoi = frame
+            var hidden = fixedCameras ? hiddenPois : hiddenPois.concat(["camera"])
+            reader.call("maplibre_preview.regional_services", [preferredMap, frame.lat, frame.lon,
+                        frame.zoom, width, height, hidden], function(points) {
+                if (pendingPoi !== frame) return
+                pendingPoi = null
+                if (styleReady && points && covered(frame, frameKey(false), 0.55)) {
+                    poiFrame = frame
+                    offlinePoints = points
+                    showFeatures("overlays", points.map(function(point) {
+                        return {type: "Feature", geometry: {type: "Point", coordinates: point.point}, properties: point}
+                    }))
                 }
-                showViewport(nextArea)
-            } else if (!alreadyCovered && !waitingForCamera) {
-                message = result && result.error ? result.error : navigation.tr("Keine Offline-Karte hier.", "No offline map here.")
-            }
-            if (waiting) refresh.restart()
-        })
+                refresh.start()
+            })
+        }
+        if (!contours) {
+            pendingContour = contourFrame = null
+            showFeatures("terrain-lines", [])
+        } else if (!pendingContour && !covered(contourFrame, frameKey(true), 0.09)) {
+            contourDelay.start()
+        }
+    }
+
+    Timer {
+        id: contourDelay
+        interval: 250
+        onTriggered: {
+            if (!map.styleReady || !map.regionalArchive || !map.contours || map.pendingContour || map.waitingForCamera) return
+            var frame = {key: map.frameKey(true), lat: map.center.latitude, lon: map.center.longitude, zoom: map.zoomLevel}
+            if (map.covered(map.contourFrame, frame.key, 0.09)) return
+            map.pendingContour = frame
+            map.reader.call("maplibre_preview.contour_data", [frame.lat, frame.lon, frame.zoom,
+                            map.width, map.height, map.tilted], function(data) {
+                if (map.pendingContour !== frame) return
+                map.pendingContour = null
+                if (map.styleReady && data && map.covered(frame, map.frameKey(true), 0.45)) {
+                    map.contourFrame = frame
+                    map.updateSource("terrain-lines", {type: "geojson", data: data})
+                    map.overlayData["terrain-lines"] = data
+                }
+                refresh.start()
+            })
+        }
     }
 
     onDetailsChanged: refresh.restart()
     onPreferredMapChanged: if (reader) start()
     onPinnedMapChanged: refresh.restart()
     onContoursChanged: refresh.restart()
-    onHillshadeChanged: refresh.restart()
+    function syncShade() {
+        if (styleReady && regionalArchive)
+            map.setLayoutProperty("terrain-shade", "visibility", hillshade ? "visible" : "none")
+    }
+    onHillshadeChanged: {
+        syncShade()
+        refresh.restart()
+    }
     onBearingChanged: if (!tilted && !waitingForCamera) refresh.start()
 
     function syncRegionalPois() {
@@ -743,14 +738,11 @@ MapboxMap {
 
     onHiddenPoisChanged: {
         syncRegionalPois()
-        loadedArea = null
         syncIncidents()
         refresh.restart()
     }
 
     onDkvRevisionChanged: {
-        loadedArea = null
-        recentAreas = []
         refresh.restart()
     }
 
@@ -888,8 +880,8 @@ MapboxMap {
             navigationUpdate.start()
         }
     }
-    Timer { id: navigationUpdate; interval: map.automaticZoom || map.animateRawFix ? 42 : 120; onTriggered: map.syncNavigation() }
-    // Keep the current source while zoom moves through intermediate OBF levels.
+    Timer { id: navigationUpdate; interval: map.automaticZoom || map.rawFixVisible ? 32 : 120; onTriggered: map.syncNavigation() }
+    // Keep the current source while zoom moves through intermediate zoom levels.
     Timer { id: cameraSettle; interval: 180; onTriggered: map.request() }
     Timer { id: refresh; interval: map.gestureInProgress ? 150 : 90; onTriggered: map.request() }
     Timer { id: alertsRefresh; interval: 1200; onTriggered: map.requestDwd() }

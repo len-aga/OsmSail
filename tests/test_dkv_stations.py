@@ -8,7 +8,7 @@ from zipfile import ZipFile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "python"))
 import dkv_stations
-from obf_map import project
+from map_geometry import project
 import poi_search
 
 

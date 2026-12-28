@@ -162,25 +162,21 @@ def suggest(place, street, number, path, field, lat, lon):
 
 
 def search_installed(path, place, street, number, lat, lon):
-    from offline_address import search as search_obf
-    return across_maps(path, lat, lon, lambda current: search(current, place, street, number, lat, lon),
-                       search_obf(place, street, number, path))
+    return across_maps(path, lat, lon, lambda current: search(current, place, street, number, lat, lon))
 
 
 def suggest_installed(place, street, number, path, field, lat, lon):
-    from offline_address import suggest as suggest_obf
     return across_maps(path, lat, lon,
-                       lambda current: suggest(place, street, number, current, field, lat, lon),
-                       suggest_obf(place, street, number, path, field))
+                       lambda current: suggest(place, street, number, current, field, lat, lon))
 
 
-def across_maps(preferred, lat, lon, lookup, obf_result):
+def across_maps(preferred, lat, lon, lookup):
     from map_storage import map_folder
 
     maps = sorted(map_folder().resolve().glob("*.pmtiles"), key=lambda path: str(path) != preferred)
     matches = {}
     error = ""
-    for result in (*map(lookup, maps), obf_result if not maps or obf_result.get("results") else {}):
+    for result in map(lookup, maps):
         error = error or result.get("error", "")
         for item in result.get("results", []):
             key = (item["label"], round(item["lat"], 5), round(item["lon"], 5))

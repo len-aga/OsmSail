@@ -15,7 +15,7 @@ from time import monotonic, time
 from navigation_camera_log import mobile_freshness
 from navigation_contributions import identity
 from navigation_incident_types import ROADSTR_TYPES
-from obf_map import project, unproject
+from map_geometry import project, unproject
 from vendor.roadstr_bip340 import compute_xonly_pubkey, sign_schnorr, verify_schnorr, SECP256K1_ORDER
 
 sys.path.append(str(Path(__file__).with_name("vendor") / "websocket_client-1.9.2-py3-none-any.whl"))

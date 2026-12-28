@@ -11,7 +11,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "python"))
 import navigation_camera_log as camera_log
 import navigation_openblitzer as openblitzer
-from obf_map import project
+from map_geometry import project
 
 
 class CameraProvidersTest(unittest.TestCase):

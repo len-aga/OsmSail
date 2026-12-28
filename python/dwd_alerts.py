@@ -8,7 +8,7 @@ from urllib.request import Request, urlopen
 import xml.etree.ElementTree as ET
 from zipfile import BadZipFile, ZipFile
 
-from obf_map import WORLD, project, unproject
+from map_geometry import WORLD, project, unproject
 
 URL = ("https://opendata.dwd.de/weather/alerts/cap/COMMUNEUNION_EVENT_STAT/"
        "Z_CAP_C_EDZW_LATEST_PVW_STATUS_PREMIUMEVENT_COMMUNEUNION_DE.zip")

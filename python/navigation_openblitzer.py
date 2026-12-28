@@ -9,7 +9,7 @@ from urllib.request import urlopen
 
 from navigation_camera_log import mobile_freshness
 from navigation_incident_types import OPENBLITZER_TYPES
-from obf_map import project, unproject
+from map_geometry import project, unproject
 
 BASE = "https://api.openblitzer.codext.de/v1/"
 

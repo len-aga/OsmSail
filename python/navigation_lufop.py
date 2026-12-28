@@ -8,7 +8,7 @@ from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 from navigation_camera_log import mobile_freshness, timestamp_ages
-from obf_map import project
+from map_geometry import project
 
 BASE = "https://api.lufop.net/api"
 

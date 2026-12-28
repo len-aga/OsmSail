@@ -1,10 +1,8 @@
 """Location and safe moves for installed offline maps."""
 
-import errno
 import json
 import os
 from pathlib import Path
-import shutil
 import tempfile
 
 
@@ -26,7 +24,7 @@ def map_view():
 
 def valid_map_path(path):
     candidate = Path(path)
-    return candidate.is_absolute() and candidate.suffix.lower() in (".obf", ".pmtiles") and candidate.is_file()
+    return candidate.is_absolute() and candidate.suffix.lower() == ".pmtiles" and candidate.parent.resolve() == map_folder().resolve() and candidate.is_file()
 
 
 def save_map_view(path, details):
@@ -79,41 +77,3 @@ def set_folder(value):
         return {"folder": str(folder)}
     except (OSError, RuntimeError, ValueError):
         return {"error": "Der Kartenordner konnte nicht angelegt oder beschrieben werden."}
-
-
-def move_map(value):
-    try:
-        source = Path(value).expanduser().resolve(strict=True)
-        if source.suffix.lower() != ".obf" or not source.is_file():
-            raise ValueError("Keine OBF-Karte ausgewählt.")
-        folder = map_folder()
-        folder.mkdir(parents=True, exist_ok=True)
-        target = folder.resolve() / source.name
-        if target == source:
-            return {"path": str(source)}
-        # Reserve the name exclusively so an existing map cannot be overwritten.
-        with target.open("xb"):
-            pass
-        try:
-            try:
-                os.replace(source, target)
-            except OSError as error:
-                if error.errno != errno.EXDEV:
-                    raise
-                before = source.stat()
-                with tempfile.TemporaryDirectory(prefix=".osmsail-move-", dir=folder) as temp:
-                    staged = Path(temp) / source.name
-                    shutil.copy2(source, staged)
-                    after = source.stat()
-                    if (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
-                        raise OSError("Die Karte wurde während des Verschiebens verändert.")
-                    os.replace(staged, target)
-                source.unlink()
-        except BaseException:
-            target.unlink(missing_ok=True)
-            raise
-        return {"path": str(target), "old_path": str(source)}
-    except FileExistsError:
-        return {"error": "Im Kartenordner liegt bereits eine Datei mit diesem Namen."}
-    except (OSError, RuntimeError, ValueError) as error:
-        return {"error": "Karte konnte nicht verschoben werden. " + str(error)}

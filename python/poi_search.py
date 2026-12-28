@@ -1,11 +1,13 @@
-"""Find named places and nearby categories in local OBF maps or Photon."""
+"""Find named places and nearby categories in regional POI indexes or Photon."""
 
 from difflib import SequenceMatcher
 from functools import lru_cache
 from pathlib import Path
 import json
 import math
-import mmap
+from contextlib import closing
+import sqlite3
+from map_storage import map_folder
 import os
 import re
 import unicodedata
@@ -14,7 +16,7 @@ from urllib.request import Request, urlopen
 
 from dkv_stations import distance_m, matching_station, nearby as dkv_nearby, status as dkv_status
 from navigation import PHOTON, request_json
-from obf_map import Reader, WORLD, coverage, map_paths, overlap, parking_details, project, unproject
+from map_geometry import WORLD, parking_details, project, unproject
 
 LIMIT = 12
 RADIUS_KM = 25
@@ -34,7 +36,7 @@ PARKING_FLAGS = {
 }
 OSM_ELEMENTS = {"N": "node", "W": "way", "R": "relation"}
 OVERPASS = "https://overpass.openstreetmap.fr/api/interpreter"
-# Label, text aliases, OBF subcategories and equivalent OSM tags.
+# Label, text aliases, POI types and equivalent OSM tags.
 CATEGORIES = [
     ("Tankstelle", "tankstelle tankstellen tanken", FUEL_TYPES, ("amenity:fuel",)),
     ("Restaurant", "restaurant restaurants gaststätte gaststätten gaststaette gaststaetten gasthaus",
@@ -103,146 +105,38 @@ def relevance(query, name, words):
     return 3
 
 
-@lru_cache(maxsize=8)
-def poi_tiles(path, mtime_ns, size):
-    indexes = []
-    with path.open("rb") as stream, mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as data:
-        for field, bounds in Reader(data).fields():
-            if field != 8:
-                continue
-            index = Reader(data, *bounds)
-            categories, tiles, names, payments, parking = {}, [], {}, {}, {}
-            ordinal = 0
-            for tag, value in index.fields():
-                if tag == 3:
-                    fields = [(kind, index.text(text)) for kind, text in index.section(value).fields()
-                              if kind in (1, 3)]
-                    group = next((name for kind, name in fields if kind == 1), "")
-                    subtypes = (name for kind, name in fields if kind == 3)
-                    categories.update({(number << 7) | ordinal: (name, "@" + group)
-                                       for number, name in enumerate(subtypes)})
-                    ordinal += 1
-                elif tag == 5:
-                    tables = (entry for kind, entry in index.section(value).fields() if kind == 4)
-                    for number, table in enumerate(tables):
-                        name = next((index.text(text) for kind, text in index.section(table).fields()
-                                     if kind == 1), "")
-                        if name in NAME_TAGS or name in PARKING_TEXT_TAGS:
-                            names[number] = name
-                        elif name in DKV_FLAGS:
-                            payments[number] = DKV_FLAGS[name]
-                        elif name in PARKING_FLAGS:
-                            parking[number] = PARKING_FLAGS[name]
-                elif tag == 9:
-                    header = {}
-                    for kind, number in index.section(value).fields():
-                        if kind in (1, 2, 3):
-                            header[kind] = number
-                        if len(header) == 3:
-                            break
-                    if len(header) == 3 and 0 <= header[1] <= 24:
-                        unit = 1 << (31 - header[1])
-                        tiles.append((header[2] * unit, header[3] * unit, unit, value))
-            indexes.append((categories, tiles, names, payments, parking))
-    return indexes
-
-
-def subtype_id(value):
-    return (value >> 1) & (32767 if value & 1 else 31)
-
-
-def signed(value):
-    return (value >> 1) ^ -(value & 1)
-
-
-@lru_cache(maxsize=2)
-def local_hits(lat, lon, sources, radius_km=RADIUS_KM, parking_only=False):
-    center_x, center_y = project(lat, lon)
-    metres_per_unit = 40075016.69 * max(0.01, math.cos(math.radians(lat))) / WORLD
-    radius = radius_km * 1000 / metres_per_unit
-    viewport = (center_x - radius, center_x + radius, center_y - radius, center_y + radius)
-    hits = []
-    for path, mtime_ns, size in sources:
-        try:
-            if not overlap(coverage(path, mtime_ns, size), viewport):
-                continue
-            indexes = poi_tiles(path, mtime_ns, size)
-            with path.open("rb") as stream, mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as data:
-                for categories, tiles, names, payments, parking in indexes:
-                    for left, top, unit, block in tiles:
-                        if not overlap((left, left + unit, top, top + unit), viewport):
-                            continue
-                        for kind, bounds in Reader(data, *block).fields():
-                            if kind != 5:
-                                continue
-                            dx = dy = None
-                            name = ""
-                            types = set()
-                            text_tags = []
-                            text_index = 0
-                            aliases = {}
-                            parking_tags = {}
-                            dkv = None
-                            reader = Reader(data, *bounds)
-                            for field, value in reader.fields():
-                                if field == 2:
-                                    dx = signed(value)
-                                elif field == 3:
-                                    dy = signed(value)
-                                elif field == 4 and value in categories:
-                                    types.update(categories[value])
-                                elif field > 4 and parking_only and "parking" not in types:
-                                    break
-                                elif field == 5:
-                                    subtype = subtype_id(value)
-                                    payment = payments.get(subtype)
-                                    if payment is False or dkv is None:
-                                        dkv = payment
-                                    if subtype in parking and "parking" in types:
-                                        key, attribute = parking[subtype]
-                                        parking_tags[key] = attribute
-                                elif field == 6 or (field == 7 and not name):
-                                    name = reader.text(value)
-                                elif field == 14:
-                                    text_tags.append(names.get(subtype_id(value)))
-                                elif field == 15 and text_index < len(text_tags):
-                                    tag = text_tags[text_index]
-                                    text_index += 1
-                                    if tag in NAME_TAGS:
-                                        aliases[tag] = reader.text(value)
-                                    elif tag in PARKING_TEXT_TAGS and "parking" in types:
-                                        parking_tags[tag] = reader.text(value)
-                            name = aliases.get("name:de") or aliases.get("name") or name or next(iter(aliases.values()), "")
-                            if (dx is None or dy is None or not (name or types)
-                                    or (parking_only and "parking" not in types)):
-                                continue
-                            x, y = left + dx * 128, top + dy * 128
-                            distance = math.hypot(x - center_x, y - center_y) * metres_per_unit
-                            if distance <= radius_km * 1000:
-                                key = normalized(name)
-                                words = set(key.split())
-                                for alias in aliases.values():
-                                    words.update(normalized(alias).split())
-                                hits.append((name, key, tuple(words), types, x, y, distance, aliases.get("brand", ""), dkv, parking_tags))
-        except (OSError, ValueError, TypeError):
+def local_hits(lat, lon):
+    dy = RADIUS_KM / 111.195
+    dx = dy / max(.05, math.cos(math.radians(lat)))
+    for path in map_folder().resolve().glob("*.pmtiles"):
+        index = path.with_suffix(".pois.sqlite")
+        if not index.is_file() or index.is_symlink():
             continue
-    return hits
+        try:
+            with closing(sqlite3.connect(index.as_uri() + "?mode=ro", uri=True)) as db:
+                rows = db.execute("""SELECT lat,lon,kind,name,brand,parking,fee,access,category
+                    FROM regional_pois WHERE lat BETWEEN ? AND ? AND lon BETWEEN ? AND ?
+                    AND (name != '' OR brand != '' OR category NOT IN ('other_poi','small_amenities'))""",
+                    (lat-dy, lat+dy, lon-dx, lon+dx))
+                for y, x, kind, name, brand, parking, fee, access, group in rows:
+                    gap = distance_m(lat, lon, y, x)
+                    if gap > RADIUS_KM * 1000:
+                        continue
+                    key = normalized(name or brand)
+                    types = {kind, "@shop" if group == "shopping" else group}
+                    yield (name or brand, key, tuple(key.split()), types, *project(y,x), gap, brand, None,
+                           dict(parking=parking, fee=fee, access=access))
+        except sqlite3.Error:
+            continue
 
 
 def offline(query, category, lat, lon, preferred, company_only=False):
     matches = []
     seen = set()
-    sources = []
-    for path in map_paths(preferred):
-        try:
-            stat = path.stat()
-            sources.append((path, stat.st_mtime_ns, stat.st_size))
-        except OSError:
-            continue
     category_words = [(types, set(query.split()).intersection(normalized(aliases).split()))
                       for _, aliases, types, _ in CATEGORIES]
     wanted_categories = [(types, words) for types, words in category_words if words]
-    for name, key, words, types, x, y, distance, brand, dkv, parking_tags in local_hits(round(lat, 4), round(lon, 4), tuple(sources)):
+    for name, key, words, types, x, y, distance, brand, dkv, parking_tags in local_hits(lat, lon):
         if company_only and not types.intersection({"@office", "@shop", "@craft", "@service"}):
             continue
         if category and types.intersection(category[2]):
@@ -358,54 +252,6 @@ def station_match(name, station_name, distance):
     station_logo = fuel_details(station_name)["fuel_logo"]
     return (bool(logo) and logo == station_logo
             or distance <= 8 and (not logo or not station_logo))
-
-
-@lru_cache(maxsize=12)
-def parking_pois(lat, lon, radius_km, sources):
-    return [(name, x, y, parking_details(tags)) for name, _, _, _, x, y, _, _, _, tags
-            in local_hits(lat, lon, sources, radius_km, True) if tags]
-
-
-def map_parking_rows(rows, x, y, zoom, width, height, paths):
-    if not any(row[0] == "parking" for row in rows):
-        return rows
-    sources = []
-    for path in paths:
-        try:
-            location = Path(path)
-            stat = location.stat()
-            sources.append((location, stat.st_mtime_ns, stat.st_size))
-        except OSError:
-            continue
-    units = WORLD / (256 * 2 ** zoom)
-    span_x, span_y = width * units, height * units
-    left, top = x - span_x / 2, y - span_y / 2
-    lat, lon = unproject(x, y)
-    scale = 40075016.69 * max(0.01, math.cos(math.radians(lat))) / WORLD
-    # Snap the lookup centre to reuse the parking index while panning.
-    radius_km = max(2, math.ceil(math.hypot(span_x, span_y) * scale / 2000 + 1))
-    records = parking_pois(round(lat, 2), round(lon, 2), radius_km, tuple(sources))
-    features = []
-    for row in rows:
-        kind, point, name, *extra = row
-        if kind != "parking":
-            features.append(row)
-            continue
-        attributes = extra[0] if extra else parking_details({})
-        px, py = left + point[0] * span_x, top + point[1] * span_y
-        norm_name = normalized(name)
-        candidates = sorted((distance, index) for index, (candidate, nx, ny, _) in enumerate(records)
-                            if (distance := math.hypot(px - nx, py - ny) * scale) <= 8
-                            or (distance <= 30 and norm_name and norm_name == normalized(candidate)))
-        if candidates and (len(candidates) == 1 or candidates[1][0] - candidates[0][0] >= 5):
-            details = records[candidates[0][1]][3]
-            known_type = attributes["parking_type"]
-            attributes = {key: value or details[key] for key, value in attributes.items()}
-            if known_type == "unknown":
-                attributes["parking_type"] = details["parking_type"]
-                attributes["parking_code"] = details["parking_code"]
-        features.append([kind, point, name, attributes])
-    return features
 
 
 def map_fuel_rows(rows, x, y, zoom, width, height):

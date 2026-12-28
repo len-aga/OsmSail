@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "python"))
 from navigation_blitzer import mobile_on_route
-from obf_map import project
+from map_geometry import project
 from road_info import nearest_segment, opposite_carriageway
 
 
@@ -55,7 +55,7 @@ class BlitzerDeTest(unittest.TestCase):
             {"type": 22, "id": "roadwork", "lat": 49.001, "lng": 8.4997},
             {"type": 21, "id": "accident", "lat": 49.001, "lng": 8.4997},
         ]
-        points = {point[4]: point[6] for point in mobile_on_route(route, preferred="map.obf")["points"]}
+        points = {point[4]: point[6] for point in mobile_on_route(route, preferred="map.pmtiles")["points"]}
         self.assertTrue(points["roadwork"]["opposite_direction"])
         self.assertNotIn("opposite_direction", points["accident"])
         match.assert_called_once()

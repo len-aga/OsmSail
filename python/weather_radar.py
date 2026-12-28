@@ -9,7 +9,7 @@ from tempfile import NamedTemporaryFile
 from time import monotonic, time
 from urllib.request import Request, urlopen
 
-from obf_map import WORLD, project, unproject
+from map_geometry import WORLD, project, unproject
 
 HOST = "https://api.librewxr.net"
 CACHE = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "osmsail-maplibre" / "weather-radar"

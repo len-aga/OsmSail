@@ -108,7 +108,7 @@ class NavigationTest(unittest.TestCase):
         self.assertEqual(result["steps"][0]["action"], "via")
 
     def test_online_route_remains_selected_and_offline_bypass_is_offered(self):
-        from obf_map import project
+        from map_geometry import project
 
         a, b, c = (project(49 + offset, 8.4) for offset in (0, 0.003, 0.006))
         online = {"path": [a, b, c], "offsets": [0, 350, 700], "steps": [
@@ -159,7 +159,6 @@ class NavigationTest(unittest.TestCase):
         self.assertEqual([entry["dkv"] for entry in result], [True, False])
         query = parse_qs(urlsplit(request.call_args.args[0].full_url).query)["data"][0]
         self.assertIn("way(id:45,46)[amenity=fuel]", query)
-        self.assertEqual(poi_search.subtype_id((2079 << 1) | 1), 2079)
 
     def test_address_fields_make_structured_request(self):
         mocked = {"features": [{"geometry": {"coordinates": [8.4, 49.0]}, "properties": {
@@ -236,7 +235,7 @@ class NavigationTest(unittest.TestCase):
 
     def test_live_traffic_offers_a_comparable_alternative(self):
         from navigation_traffic import check
-        from obf_map import project
+        from map_geometry import project
 
         reference = {"summary": {"travelTimeInSeconds": 720, "trafficDelayInSeconds": 140},
                      "legs": [{"points": [{"latitude": 49, "longitude": 8.4},

@@ -1,6 +1,7 @@
 """Address lookup and route planning for the Sailfish preview."""
 
 from functools import lru_cache
+import directions as routing_words
 import json
 import math
 import os
@@ -16,8 +17,8 @@ from navigation_preferences import read as read_preferences, settings, update as
 from navigation_traffic import check as check_traffic
 from navigation_voice import speak, poll as speech_poll, stop as speech_stop, voice_models as speech_voices
 
-from map_download import get
-from obf_map import WORLD, camera_nearby as obf_camera_scan, project
+from http_request import get
+from map_geometry import WORLD, project
 
 from road_info import find_road
 from navigation_lufop import cameras as lufop_cameras, check_key as check_lufop_key
@@ -84,7 +85,7 @@ def camera_report_status(lat, lon, kind, known, providers=None):
     from concurrent.futures import ThreadPoolExecutor
     from navigation_incident_types import PROVIDER_TYPES
     from navigation_openblitzer import has_report
-    from obf_map import unproject
+    from map_geometry import unproject
 
     def close(point):
         y, x = unproject(*point[:2])
@@ -190,6 +191,8 @@ def search(place, street, number):
 
 
 def maneuver_text(action, modifier, road, exit_number, language="de"):
+    if language in routing_words.PHRASES:
+        return routing_words.instruction(action, modifier, road, exit_number, language)
     if language == "en":
         target = f" onto {road}" if road else ""
         if action == "arrive":
@@ -258,7 +261,7 @@ def valhalla_url(coordinates, profile, start_bearing, start_radius, language="de
         if start_radius is not None and math.isfinite(float(start_radius)):
             locations[0]["radius"] = round(max(20, min(45, float(start_radius))))
     options = {"locations": locations, "costing": VALHALLA_PROFILES[profile], "format": "osrm",
-               "shape_format": "geojson", "language": "en-US" if language == "en" else "de-DE"}
+               "shape_format": "geojson", "language": routing_words.LOCALES.get(language, "en-US")}
     endpoint = os.environ.get("SAILFISH_NAVIGATION_VALHALLA", VALHALLA).rstrip("/")
     return endpoint + "/route?" + urlencode({"json": json.dumps(options, separators=(",", ":"))})
 
@@ -338,7 +341,7 @@ def plan(start_lat, start_lon, target_lat, target_lon, profile="car", start_bear
                 if action != "depart":
                     at_via = action == "arrive" and intermediate_leg
                     steps.append({"index": start, "arrival": action == "arrive" and not at_via,
-                                  "text": f"{'Waypoint' if language == 'en' else 'Zwischenziel'} {leg_index + 1}" if at_via else
+                                  "text": f"{routing_words.WAYPOINT.get(language, 'Waypoint')} {leg_index + 1}" if at_via else
                                   maneuver_text(action, maneuver.get("modifier", ""), step.get("name", ""),
                                                 maneuver.get("exit"), language),
                                   "action": "via" if at_via else action, "direction": maneuver.get("modifier", ""),
@@ -378,7 +381,7 @@ def plan_checked(start_lat, start_lon, target_lat, target_lon, profile="car", st
         return {"error": "Ungültige Routenpunkte. Pro Route sind bis zu 50 Punkte möglich."}
     profile = profile if profile in TRAVEL_PROFILES else "car"
     provider = provider if provider in ("offline", "osrm", "valhalla", "graphhopper", "openrouteservice") else "osrm"
-    locale = {"language": language} if language == "en" else {}
+    locale = {"language": language} if language in routing_words.LOCALES and language != "de" else {}
     online = None
     if provider != "offline" and internet_route_available():
         options = {"provider": "valhalla"} if provider != "osrm" else {}
@@ -407,10 +410,10 @@ def plan_checked(start_lat, start_lon, target_lat, target_lon, profile="car", st
     return online
 
 
-def obf_camera_nearby(path, x, y, radius):
+def camera_nearby(path, x, y, radius):
     if not path.lower().endswith(".pmtiles"):
-        return obf_camera_scan(path, x, y, radius)
-    from obf_map import unproject
+        return []
+    from map_geometry import unproject
     from pmtiles_map import services
     lat, lon = unproject(x, y)
     size = radius * 512 * 2**14 / WORLD / 0.9

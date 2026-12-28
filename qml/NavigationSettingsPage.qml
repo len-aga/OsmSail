@@ -6,6 +6,11 @@ Page {
     id: page
     property var navigation
 
+    Component {
+        id: diagnosticsPage
+        DiagnosticsPage { navigation: page.navigation }
+    }
+
     onStatusChanged: if (status === PageStatus.Active) {
         navigation.refreshVoices()
         voiceRetry.restart()
@@ -175,36 +180,11 @@ Page {
                         text: page.navigation.tr("Ansagen stellst du separat ein.", "Voice alerts are configured separately.")
                     }
                     SectionHeader { text: page.navigation.tr("Kartenpunkte", "Points of interest") }
-                    Repeater {
-                        model: [
-                            ["parking", page.navigation.tr("Parkplatz-Pins anzeigen", "Show parking pins")],
-                            ["parking_surface", page.navigation.tr("Parkplätze im Freien (P)", "Outdoor parking (P)")],
-                            ["parking_garage", page.navigation.tr("Parkhäuser und Garagen (PH)", "Parking garages (PH)")],
-                            ["parking_underground", page.navigation.tr("Tiefgaragen (TG)", "Underground parking (TG)")],
-                            ["parking_unknown", page.navigation.tr("Parkplätze ohne Typangabe (P?)", "Other parking (P?)")],
-                            ["fuel", page.navigation.tr("Tankstellen (Zapfsäule oder Markenlogo)", "Fuel stations")],
-                            ["other_poi", page.navigation.tr("Weitere Offline-POIs", "Other offline POIs")],
-                            ["shopping", page.navigation.tr("Einkaufen", "Shopping")],
-                            ["health", page.navigation.tr("Gesundheit", "Healthcare")],
-                            ["tourism", page.navigation.tr("Tourismus und Unterkünfte", "Tourism and accommodation")],
-                            ["leisure", page.navigation.tr("Freizeit und Sport", "Leisure and sports")],
-                            ["charging", page.navigation.tr("Ladestationen", "Charging stations")],
-                            ["public_services", page.navigation.tr("Öffentliche Einrichtungen", "Public services")],
-                            ["small_amenities", page.navigation.tr("Kleine Kartenpunkte", "Small amenities")],
-                            ["transit", page.navigation.tr("Haltestellen", "Transit stops")],
-                            ["food", page.navigation.tr("Gastronomie", "Food and drink")],
-                            ["pharmacy", page.navigation.tr("Apotheken", "Pharmacies")],
-                            ["culture", page.navigation.tr("Kultur und Sehenswürdigkeiten", "Culture and attractions")]
-                        ]
-                        TextSwitch {
-                            text: modelData[1]
-                            description: modelData[0] === "parking"
-                                         ? page.navigation.tr("Hauptschalter. Die Auswahl der einzelnen Parkplatztypen bleibt gespeichert.", "Turning this off keeps your parking type selections.") : ""
-                            checked: page.navigation.mapPoiVisible(modelData[0])
-                            enabled: (modelData[0] !== "dkv" || page.navigation.mapPoiVisible("fuel"))
-                                     && (modelData[0].indexOf("parking_") !== 0 || page.navigation.mapPoiVisible("parking"))
-                            onClicked: page.navigation.setMapPoiVisible(modelData[0], checked)
-                        }
+                    Button {
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        text: page.navigation.tr("POIs auf der Karte", "POIs on the map")
+                        onClicked: pageStack.push(Qt.resolvedUrl("PoiSelectionPage.qml"),
+                                                 {navigation: page.navigation, buildMode: false})
                     }
                     TextSwitch {
                         visible: !page.navigation.cameraFeatureDisabled
@@ -243,7 +223,7 @@ Page {
         terrainChanged(contours, hillshade, angle, buildings)
         terrainPython.call("terrain.save", [contours, hillshade, angle, buildings], function(result) {
             if (result && result.error)
-                page.terrainStatus = result.error
+                page.terrainStatus = page.navigation.translatedError(result.error)
         })
     }
     Python {
@@ -253,78 +233,305 @@ Page {
             importModule("terrain", function() { page.terrainReady = true })
         }
         onError: {
-            page.terrainStatus = "Geländedaten konnten nicht geladen werden."
+            page.terrainStatus = page.navigation.tr("Geländedaten konnten nicht geladen werden.", "Could not load terrain data.")
+        }
+    }
+
+
+    property string openSection: ""
+    property string saveError: ""
+    function toggleSection(key, section) {
+        openSection = openSection === key ? "" : key
+        reveal.targetSection = openSection ? section : null
+        reveal.restart()
+    }
+    Timer {
+        id: reveal
+        property Item targetSection
+        interval: 30
+        onTriggered: {
+            if (targetSection)
+                settingsList.contentY = Math.min(targetSection.y, Math.max(0, settingsList.contentHeight - settingsList.height))
+            settingsList.returnToBounds()
         }
     }
 
     SilicaFlickable {
-        anchors.fill: parent
+        id: settingsList
+        anchors { top: parent.top; bottom: footer.top; left: parent.left; right: parent.right }
+        clip: true
         contentHeight: form.height + Theme.paddingLarge
         Column {
             id: form
-            width: parent.width
+            width: settingsList.width
             PageHeader { title: page.navigation.tr("Einstellungen", "Settings") }
-            SectionHeader { text: page.navigation.tr("Karten", "Maps") }
-            Row {
-                anchors.horizontalCenter: parent.horizontalCenter
-                width: parent.width - 2 * Theme.horizontalPageMargin
-                spacing: Theme.paddingSmall
+            ComboBox {
+                label: page.navigation.tr("Sprache", "Language")
+                currentIndex: ["de", "en", "fr", "it", "es", "fi", "sv", "nl", "cs"].indexOf(page.navigation.language)
+                menu: ContextMenu {
+                    MenuItem { text: "Deutsch"; onClicked: page.navigation.language = "de" }
+                    MenuItem { text: "English"; onClicked: page.navigation.language = "en" }
+                    MenuItem { text: "Français"; onClicked: page.navigation.language = "fr" }
+                    MenuItem { text: "Italiano"; onClicked: page.navigation.language = "it" }
+                    MenuItem { text: "Español"; onClicked: page.navigation.language = "es" }
+                    MenuItem { text: "Suomi"; onClicked: page.navigation.language = "fi" }
+                    MenuItem { text: "Svenska"; onClicked: page.navigation.language = "sv" }
+                    MenuItem { text: "Nederlands"; onClicked: page.navigation.language = "nl" }
+                    MenuItem { text: "Čeština"; onClicked: page.navigation.language = "cs" }
+                }
+            }
+            SettingsSection {
+                id: mapsSection
+                title: page.navigation.tr("Karten", "Maps")
+                summary: page.navigation.tr("Installierte Karten", "Installed maps") + " · " + page.navigation.tr("Kartenpunkte", "Points of interest")
+                expanded: page.openSection === "maps"
+                onToggled: page.toggleSection("maps", mapsSection)
+                Row {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    width: parent.width - 2 * Theme.horizontalPageMargin
+                    spacing: Theme.paddingSmall
+                    Button {
+                        width: parent.width
+                        text: page.navigation.tr("Karten herunterladen", "Download maps")
+                        onClicked: page.downloadRequested()
+                    }
+                }
                 Button {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    text: page.navigation.tr("Installierte Karten", "Installed maps")
+                    onClicked: page.mapLibraryRequested()
+                }
+                Button {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    text: page.navigation.tr("Karten-Pins und POIs", "Map pins and points of interest")
+                    onClicked: pageStack.push(mapPoiSettings)
+                }
+            }
+            SettingsSection {
+                id: navigationSection
+                title: page.navigation.tr("Navigation", "Navigation")
+                summary: page.navigation.tr("Verkehrsmittel", "Travel mode") + " · " + page.navigation.tr("Standard-Routenplaner", "Default routing service")
+                expanded: page.openSection === "navigation"
+                onToggled: page.toggleSection("navigation", navigationSection)
+                ComboBox {
+                    label: page.navigation.tr("Verkehrsmittel", "Travel mode")
+                    description: page.navigation.guiding ? page.navigation.tr("Die Auswahl ist nach dem Stopp der Navigation verfügbar.", "Available after stopping navigation.")
+                        : page.navigation.tr("Neue Routen werden für dieses Verkehrsmittel berechnet.", "New routes use this travel mode.")
+                    enabled: !page.navigation.guiding
+                    currentIndex: ["car", "bike", "foot"].indexOf(page.navigation.travelMode)
+                    menu: ContextMenu {
+                        MenuItem {
+                            text: page.navigation.tr("Auto", "Car")
+                            onClicked: page.navigation.chooseTravelMode("car")
+                        }
+                        MenuItem {
+                            text: page.navigation.tr("Fahrrad", "Bicycle")
+                            onClicked: page.navigation.chooseTravelMode("bike")
+                        }
+                        MenuItem {
+                            text: page.navigation.tr("Zu Fuß", "Walking")
+                            onClicked: page.navigation.chooseTravelMode("foot")
+                        }
+                    }
+                }
+                ComboBox {
+                    label: page.navigation.tr("Standard-Routenplaner", "Default routing service")
+                    description: page.navigation.routingProvider === "offline"
+                        ? page.navigation.tr("Berechnet die Route mit den installierten Offline-Karten.", "Calculate routes using installed offline maps.")
+                        : page.navigation.tr("Online berechnen und mit der Offline-Route vergleichen.", "Calculate online and compare with the offline route.")
+                    enabled: !page.navigation.guiding && !page.navigation.planning
+                    currentIndex: ["osrm", "valhalla", "offline", "graphhopper", "openrouteservice"].indexOf(page.navigation.routingProvider)
+                    menu: ContextMenu {
+                        MenuItem {
+                            text: "FOSSGIS (OSRM)"
+                            onClicked: page.navigation.chooseRoutingProvider("osrm")
+                        }
+                        MenuItem {
+                            text: page.navigation.tr("Valhalla (online)", "Valhalla (online)")
+                            onClicked: page.navigation.chooseRoutingProvider("valhalla")
+                        }
+                        MenuItem {
+                            text: "Offline · PMTiles (Beta)"
+                            onClicked: page.navigation.chooseRoutingProvider("offline")
+                        }
+                        MenuItem {
+                            text: "GraphHopper Cloud"
+                            onClicked: page.navigation.chooseRoutingProvider("graphhopper")
+                        }
+                        MenuItem {
+                            text: "OpenRouteService"
+                            onClicked: page.navigation.chooseRoutingProvider("openrouteservice")
+                        }
+                    }
+                }
+                TextSwitch {
+                    id: visual
+                    text: page.navigation.tr("Abbiege- und Spurhinweise anzeigen", "Show turn and lane guidance")
+                    checked: page.navigation.showManeuvers
+                }
+                TextSwitch {
+                    id: showKeys
+                    text: page.navigation.tr("API-Schlüssel", "API key") + " · GraphHopper / OpenRouteService"
+                    checked: false
+                }
+                Repeater {
+                    model: [
+                        {id: "graphhopper", title: "GraphHopper Cloud", stored: page.navigation.graphhopperKeySet},
+                        {id: "openrouteservice", title: "OpenRouteService", stored: page.navigation.openrouteserviceKeySet}
+                    ]
+                    delegate: Column {
+                        visible: showKeys.checked
+                        width: parent.width
+                        property string feedback: ""
+                        SectionHeader {
+                            text: modelData.title
+                        }
+                        TextField {
+                            id: routingKey
+                            width: parent.width
+                            label: page.navigation.tr("API-Schlüssel", "API key")
+                            placeholderText: modelData.stored ? page.navigation.tr("Schlüssel hinterlegt", "Key saved") : page.navigation.tr("API-Schlüssel eingeben", "Enter API key")
+                            echoMode: TextInput.Password
+                            inputMethodHints: Qt.ImhSensitiveData | Qt.ImhNoPredictiveText
+                        }
+                        Button {
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            text: page.navigation.tr("Schlüssel speichern", "Save key")
+                            enabled: routingKey.text.trim().length > 0
+                            onClicked: page.navigation.saveExtra(modelData.id + "_key", routingKey.text, function(result) {
+                                if (result && !result.error) {
+                                    routingKey.text = ""
+                                    feedback = page.navigation.tr("Schlüssel gespeichert.", "Key saved.")
+                                } else {
+                                    feedback = result && result.error ? page.navigation.translatedError(result.error) : page.navigation.tr("Speichern fehlgeschlagen.", "Could not save settings.")
+                                }
+                            })
+                        }
+                        Label {
+                            visible: feedback !== ""
+                            x: Theme.horizontalPageMargin
+                            text: feedback
+                            font.pixelSize: Theme.fontSizeSmall
+                        }
+                    }
+                }
+            }
+            SettingsSection {
+                id: displaySection
+                title: page.navigation.tr("Kartenansicht", "Map display")
+                summary: page.navigation.tr("Karte in Fahrtrichtung ausrichten", "Align map with direction of travel")
+                expanded: page.openSection === "display"
+                onToggled: page.toggleSection("display", displaySection)
+                TextSwitch {
+                    id: heading
+                    text: page.navigation.tr("Karte in Fahrtrichtung ausrichten", "Align map with direction of travel")
+                    description: page.navigation.tr("Ausgeschaltet bleibt Norden oben.", "North stays up when switched off.")
+                    checked: page.navigation.headingUp
+                }
+                TextSwitch {
+                    id: lowerPosition
+                    text: page.navigation.tr("Position im unteren Kartendrittel", "Position in the lower third")
+                    description: page.navigation.tr("Ausgeschaltet bleibt der Standort beim Folgen in der Mitte.", "Your location stays centred when switched off.")
+                    checked: page.navigation.lowerPosition
+                }
+                TextSwitch {
+                    text: page.navigation.tr("Gebäude in 3D anzeigen", "Show 3D buildings")
+                    description: page.navigation.tr("Ausgeschaltet bleiben die Gebäudegrundrisse sichtbar.", "Building outlines remain visible when switched off.")
+                    enabled: page.terrainReady
+                    checked: page.show3dBuildings
+                    onClicked: page.saveTerrain(page.terrainContours, page.terrainHillshade, page.tiltAngle, checked)
+                }
+                Slider {
                     width: parent.width
-                    text: page.navigation.tr("Karten herunterladen", "Download maps")
-                    onClicked: page.downloadRequested()
+                    label: page.navigation.tr("3D-Kippwinkel", "3D tilt angle")
+                    minimumValue: 20
+                    maximumValue: 60
+                    stepSize: 1
+                    value: page.tiltAngle
+                    valueText: Math.round(value) + "°"
+                    enabled: page.terrainReady
+                    onPressedChanged: {
+                        if (!pressed && value !== page.tiltAngle)
+                            page.saveTerrain(page.terrainContours, page.terrainHillshade, Math.round(value), page.show3dBuildings)
+                    }
                 }
             }
-            Button {
-                anchors.horizontalCenter: parent.horizontalCenter
-                text: page.navigation.tr("Installierte Karten", "Installed maps")
-                onClicked: page.mapLibraryRequested()
-            }
-            Button {
-                anchors.horizontalCenter: parent.horizontalCenter
-                text: page.navigation.tr("Karten-Pins und POIs", "Map pins and points of interest")
-                onClicked: pageStack.push(mapPoiSettings)
-            }
-            SectionHeader { text: page.navigation.tr("Gelände", "Terrain") }
-            TextSwitch {
-                text: page.navigation.tr("Gebäude in 3D anzeigen", "Show 3D buildings")
-                description: page.navigation.tr("Ausgeschaltet bleiben die Gebäudegrundrisse sichtbar.", "Building outlines remain visible when switched off.")
-                enabled: page.terrainReady
-                checked: page.show3dBuildings
-                onClicked: page.saveTerrain(page.terrainContours, page.terrainHillshade, page.tiltAngle, checked)
-            }
-            Slider {
-                width: parent.width
-                label: page.navigation.tr("3D-Kippwinkel", "3D tilt angle")
-                minimumValue: 20
-                maximumValue: 60
-                stepSize: 1
-                value: page.tiltAngle
-                valueText: Math.round(value) + "°"
-                enabled: page.terrainReady
-                onPressedChanged: {
-                    if (!pressed && value !== page.tiltAngle)
-                        page.saveTerrain(page.terrainContours, page.terrainHillshade, Math.round(value), page.show3dBuildings)
+            SettingsSection {
+                id: terrainSection
+                title: page.navigation.tr("Gelände", "Terrain")
+                summary: page.navigation.tr("Höhenlinien", "Contour lines") + " · " + page.navigation.tr("Geländeschummerung", "Terrain hillshade")
+                expanded: page.openSection === "terrain"
+                onToggled: page.toggleSection("terrain", terrainSection)
+                TextSwitch {
+                    text: page.navigation.tr("Höhenlinien", "Contour lines")
+                    description: page.navigation.tr("Höhenangaben in Metern.", "Elevations are shown in metres.")
+                    enabled: page.terrainReady
+                    checked: page.terrainContours
+                    onClicked: page.saveTerrain(checked, page.terrainHillshade, page.tiltAngle, page.show3dBuildings)
+                }
+                TextSwitch {
+                    text: page.navigation.tr("Geländeschummerung", "Terrain hillshade")
+                    description: page.navigation.tr("Licht und Schatten machen Hänge und Täler sichtbar.", "Shading shows slopes and valleys.")
+                    enabled: page.terrainReady
+                    checked: page.terrainHillshade
+                    onClicked: page.saveTerrain(page.terrainContours, checked, page.tiltAngle, page.show3dBuildings)
+                }
+                Button {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    text: page.navigation.tr("Höhendaten herunterladen", "Download elevation data")
+                    onClicked: page.terrainDownloadRequested()
+                }
+                Button {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    text: page.navigation.tr("Höhendaten und Lizenzen", "Elevation data and licences")
+                    onClicked: pageStack.push(elevationCredits)
                 }
             }
-            TextSwitch {
-                text: page.navigation.tr("Höhenlinien", "Contour lines")
-                description: page.navigation.tr("Höhenangaben in Metern.", "Elevations are shown in metres.")
-                enabled: page.terrainReady
-                checked: page.terrainContours
-                onClicked: page.saveTerrain(checked, page.terrainHillshade, page.tiltAngle, page.show3dBuildings)
-            }
-            TextSwitch {
-                text: page.navigation.tr("Geländeschummerung", "Terrain hillshade")
-                description: page.navigation.tr("Licht und Schatten machen Hänge und Täler sichtbar.", "Shading shows slopes and valleys.")
-                enabled: page.terrainReady
-                checked: page.terrainHillshade
-                onClicked: page.saveTerrain(page.terrainContours, checked, page.tiltAngle, page.show3dBuildings)
-            }
-            Button {
-                anchors.horizontalCenter: parent.horizontalCenter
-                text: page.navigation.tr("Höhendaten herunterladen", "Download elevation data")
-                onClicked: page.terrainDownloadRequested()
+            SettingsSection {
+                id: voiceSection
+                title: page.navigation.tr("Sprachausgabe", "Voice guidance")
+                summary: page.navigation.tr("Stimme für Ansagen", "Voice for announcements") + " · Piper"
+                expanded: page.openSection === "voice"
+                onToggled: page.toggleSection("voice", voiceSection)
+                ComboBox {
+                    label: page.navigation.tr("Stimme für Ansagen", "Voice for announcements")
+                    description: page.navigation.voices.length === 1 ? page.navigation.tr("Eine Piper-Stimme für die gewählte Sprache in Speech Note herunterladen.", "Download a Piper voice for the selected language in Speech Note.") : ""
+                    currentIndex: Math.max(0, page.navigation.voices.map(function(voice) { return voice.id }).indexOf(page.navigation.preferredVoice))
+                    menu: ContextMenu {
+                        Repeater {
+                            model: page.navigation.voices
+                            MenuItem {
+                                text: modelData.label
+                                onClicked: page.navigation.preferredVoice = modelData.id
+                            }
+                        }
+                    }
+                }
+                Button {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    text: page.navigation.tr("Stimme testen", "Test voice")
+                    enabled: page.navigation.ready && !page.navigation.requestingVoice && page.navigation.playingVoice === ""
+                    onClicked: page.navigation.testVoice()
+                }
+                Label {
+                    x: Theme.horizontalPageMargin
+                    width: parent.width - 2 * x
+                    wrapMode: Text.Wrap
+                    visible: text.length > 0
+                    text: page.navigation.voiceStatus
+                }
+                TextSwitch {
+                    id: maneuvers
+                    text: page.navigation.tr("Gesprochene Abbiegehinweise", "Spoken turn directions")
+                    checked: page.navigation.maneuverVoice
+                }
+                TextSwitch {
+                    id: cameras
+                    text: page.navigation.tr("Ansagen für Blitzer", "Speed camera announcements")
+                    description: page.navigation.tr("Warnungen für die aktivierten Quellen entlang der Route.", "Warnings for offline OpenStreetMap speed cameras.")
+                    visible: !page.navigation.cameraFeatureDisabled
+                    checked: page.navigation.cameraVoice
+                }
             }
             Label {
                 x: Theme.horizontalPageMargin
@@ -333,183 +540,46 @@ Page {
                 visible: text.length > 0
                 text: page.terrainStatus
             }
+            Item { width: 1; height: Theme.paddingMedium }
             Button {
                 anchors.horizontalCenter: parent.horizontalCenter
-                text: page.navigation.tr("Höhendaten und Lizenzen", "Elevation data and licences")
-                onClicked: pageStack.push(elevationCredits)
-            }
-            ComboBox {
-                label: page.navigation.tr("Sprache", "Language")
-                currentIndex: page.navigation.language === "en" ? 1 : 0
-                menu: ContextMenu {
-                    MenuItem { text: "Deutsch"; onClicked: page.navigation.language = "de" }
-                    MenuItem { text: "English"; onClicked: page.navigation.language = "en" }
-                }
-            }
-            SectionHeader { text: "Navigation" }
-            ComboBox {
-                label: page.navigation.tr("Verkehrsmittel", "Travel mode")
-                description: page.navigation.guiding ? page.navigation.tr("Die Auswahl ist nach dem Stopp der Navigation verfügbar.", "Available after stopping navigation.")
-                    : page.navigation.tr("Neue Routen werden für dieses Verkehrsmittel berechnet.", "New routes use this travel mode.")
-                enabled: !page.navigation.guiding
-                currentIndex: ["car", "bike", "foot"].indexOf(page.navigation.travelMode)
-                menu: ContextMenu {
-                    MenuItem {
-                        text: page.navigation.tr("Auto", "Car")
-                        onClicked: page.navigation.chooseTravelMode("car")
-                    }
-                    MenuItem {
-                        text: page.navigation.tr("Fahrrad", "Bicycle")
-                        onClicked: page.navigation.chooseTravelMode("bike")
-                    }
-                    MenuItem {
-                        text: page.navigation.tr("Zu Fuß", "Walking")
-                        onClicked: page.navigation.chooseTravelMode("foot")
-                    }
-                }
-            }
-            ComboBox {
-                label: page.navigation.tr("Standard-Routenplaner", "Default routing service")
-                description: page.navigation.routingProvider === "offline"
-                    ? page.navigation.tr("Berechnet die Route mit den installierten Offline-Karten.", "Calculate routes using installed offline maps.")
-                    : page.navigation.tr("Online berechnen und mit der Offline-Route vergleichen.", "Calculate online and compare with the offline route.")
-                enabled: !page.navigation.guiding && !page.navigation.planning
-                currentIndex: ["osrm", "valhalla", "offline", "graphhopper", "openrouteservice"].indexOf(page.navigation.routingProvider)
-                menu: ContextMenu {
-                    MenuItem {
-                        text: "FOSSGIS (OSRM)"
-                        onClicked: page.navigation.chooseRoutingProvider("osrm")
-                    }
-                    MenuItem {
-                        text: page.navigation.tr("Valhalla (online)", "Valhalla (online)")
-                        onClicked: page.navigation.chooseRoutingProvider("valhalla")
-                    }
-                    MenuItem {
-                        text: page.navigation.tr("Offline (OsmAnd-Karten)", "Offline (OsmAnd maps)")
-                        onClicked: page.navigation.chooseRoutingProvider("offline")
-                    }
-                    MenuItem {
-                        text: "GraphHopper Cloud"
-                        onClicked: page.navigation.chooseRoutingProvider("graphhopper")
-                    }
-                    MenuItem {
-                        text: "OpenRouteService"
-                        onClicked: page.navigation.chooseRoutingProvider("openrouteservice")
-                    }
-                }
-            }
-            Repeater {
-                model: [
-                    {id: "graphhopper", title: "GraphHopper Cloud", stored: page.navigation.graphhopperKeySet},
-                    {id: "openrouteservice", title: "OpenRouteService", stored: page.navigation.openrouteserviceKeySet}
-                ]
-                delegate: Column {
-                    width: parent.width
-                    property string feedback: ""
-                    SectionHeader {
-                        text: modelData.title
-                    }
-                    TextField {
-                        id: routingKey
-                        width: parent.width
-                        label: page.navigation.tr("API-Schlüssel", "API key")
-                        placeholderText: modelData.stored ? page.navigation.tr("Schlüssel hinterlegt", "Key saved") : page.navigation.tr("API-Schlüssel eingeben", "Enter API key")
-                        echoMode: TextInput.Password
-                        inputMethodHints: Qt.ImhSensitiveData | Qt.ImhNoPredictiveText
-                    }
-                    Button {
-                        anchors.horizontalCenter: parent.horizontalCenter
-                        text: page.navigation.tr("Schlüssel speichern", "Save key")
-                        enabled: routingKey.text.trim().length > 0
-                        onClicked: page.navigation.saveExtra(modelData.id + "_key", routingKey.text, function(result) {
-                            if (result && !result.error) {
-                                routingKey.text = ""
-                                feedback = "Schlüssel gespeichert."
-                            } else {
-                                feedback = result && result.error ? result.error : "Speichern fehlgeschlagen."
-                            }
-                        })
-                    }
-                    Label {
-                        visible: feedback !== ""
-                        x: Theme.horizontalPageMargin
-                        text: feedback
-                        font.pixelSize: Theme.fontSizeSmall
-                    }
-                }
-            }
-            ComboBox {
-                label: page.navigation.tr("Stimme für Ansagen", "Voice for announcements")
-                description: page.navigation.voices.length === 1 ? page.navigation.tr("Eine Piper-Stimme für die gewählte Sprache in Speech Note herunterladen.", "Download a Piper voice for the selected language in Speech Note.") : ""
-                currentIndex: Math.max(0, page.navigation.voices.map(function(voice) { return voice.id }).indexOf(page.navigation.preferredVoice))
-                menu: ContextMenu {
-                    Repeater {
-                        model: page.navigation.voices
-                        MenuItem {
-                            text: modelData.label
-                            onClicked: page.navigation.preferredVoice = modelData.id
-                        }
-                    }
-                }
-            }
-            Button {
-                anchors.horizontalCenter: parent.horizontalCenter
-                text: page.navigation.tr("Stimme testen", "Test voice")
-                enabled: page.navigation.ready && !page.navigation.requestingVoice && page.navigation.playingVoice === ""
-                onClicked: page.navigation.testVoice()
-            }
-            Label {
-                x: Theme.horizontalPageMargin
-                width: parent.width - 2 * x
-                wrapMode: Text.Wrap
-                visible: text.length > 0
-                text: page.navigation.voiceStatus
-            }
-            TextSwitch {
-                id: heading
-                text: page.navigation.tr("Karte in Fahrtrichtung ausrichten", "Align map with direction of travel")
-                description: page.navigation.tr("Ausgeschaltet bleibt Norden oben.", "North stays up when switched off.")
-                checked: page.navigation.headingUp
-            }
-            TextSwitch {
-                id: lowerPosition
-                text: page.navigation.tr("Position im unteren Kartendrittel", "Position in the lower third")
-                description: page.navigation.tr("Ausgeschaltet bleibt der Standort beim Folgen in der Mitte.", "Your location stays centred when switched off.")
-                checked: page.navigation.lowerPosition
-            }
-            TextSwitch {
-                id: maneuvers
-                text: page.navigation.tr("Gesprochene Abbiegehinweise", "Spoken turn directions")
-                checked: page.navigation.maneuverVoice
-            }
-            TextSwitch {
-                id: cameras
-                text: page.navigation.tr("Ansagen für Blitzer", "Speed camera announcements")
-                description: page.navigation.tr("Warnungen für die aktivierten Quellen entlang der Route.", "Warnings for offline OpenStreetMap speed cameras.")
-                visible: !page.navigation.cameraFeatureDisabled
-                checked: page.navigation.cameraVoice
-            }
-            TextSwitch {
-                id: visual
-                text: page.navigation.tr("Abbiege- und Spurhinweise anzeigen", "Show turn and lane guidance")
-                checked: page.navigation.showManeuvers
-            }
-            Button {
-                anchors.horizontalCenter: parent.horizontalCenter
-                text: page.navigation.tr("Speichern", "Save")
-                enabled: !page.saving
-                onClicked: {
-                    page.saving = true
-                    page.navigation.saveSettings(maneuvers.checked, cameras.checked, false,
-                        visual.checked, false, "", heading.checked, lowerPosition.checked,
-                        true, false, "", false, false, false, [], [], function(result) {
-                            page.saving = false
-                            if (result && !result.error) pageStack.pop()
-                            else page.terrainStatus = page.navigation.tr("Speichern fehlgeschlagen.", "Could not save settings.")
-                        })
-                }
+                text: page.navigation.tr("Diagnose", "Diagnostics")
+                onClicked: pageStack.push(diagnosticsPage)
             }
         }
         VerticalScrollDecorator {}
+    }
+
+    Column {
+        id: footer
+        anchors.bottom: parent.bottom
+        width: parent.width
+        spacing: Theme.paddingSmall
+        Rectangle { width: parent.width; height: 1; color: Theme.secondaryColor; opacity: 0.3 }
+        Label {
+            x: Theme.horizontalPageMargin
+            width: parent.width - 2*x
+            text: page.saveError
+            visible: text.length > 0
+            wrapMode: Text.Wrap
+            color: Theme.highlightColor
+        }
+        Button {
+            anchors.horizontalCenter: parent.horizontalCenter
+            text: page.navigation.tr("Speichern", "Save")
+            enabled: !page.saving
+            onClicked: {
+                page.saveError = ""
+                page.saving = true
+                page.navigation.saveSettings(maneuvers.checked, cameras.checked, false,
+                    visual.checked, false, "", heading.checked, lowerPosition.checked,
+                    true, false, "", false, false, false, [], [], function(result) {
+                        page.saving = false
+                        if (result && !result.error) pageStack.pop()
+                        else page.saveError = page.navigation.tr("Speichern fehlgeschlagen.", "Could not save settings.")
+                    })
+            }
+        }
+        Item { width: 1; height: Theme.paddingSmall }
     }
 }

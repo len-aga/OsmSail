@@ -5,14 +5,16 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import math
 from pathlib import Path
+from contextlib import closing
 import sqlite3
 import struct
 from threading import Thread
 import secrets
 
 from map_storage import map_folder
-from obf_map import Reader, parking_details
+from map_geometry import Reader, parking_details
 from poi_search import fuel_details
+from poi_catalog import GROUPS as POI_GROUPS, glyph, selected, selection_key
 
 archives = {}
 server = None
@@ -222,6 +224,7 @@ def poi_database(path):
 def services(path, lat, lon, zoom, width, height, hidden, only=None):
     if zoom < 14:
         return []
+    hidden = set(hidden)
     db_path = poi_database(path)
     if not db_path.is_file():
         return []
@@ -230,7 +233,7 @@ def services(path, lat, lon, zoom, width, height, hidden, only=None):
     dx = width * degrees * 0.9
     bounds = (lat - dy, lat + dy, lon - dx, lon + dx)
     try:
-        with sqlite3.connect(db_path.resolve().as_uri() + "?mode=ro", uri=True, timeout=0.1) as db:
+        with closing(sqlite3.connect(db_path.resolve().as_uri() + "?mode=ro", uri=True, timeout=0.1)) as db:
             tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             if "regional_pois" in tables:
                 from regional_pois import GROUPS
@@ -240,10 +243,13 @@ def services(path, lat, lon, zoom, width, height, hidden, only=None):
                 if not enabled:
                     return []
                 placeholders = ",".join("?" for _ in enabled)
+                # Filter before the limit, even when a dense area contains thousands of trees.
+                db.create_function("poi_visible", 3, lambda g, k, p:
+                                   selected(hidden, g, selection_key(g, k, p)))
                 rows = db.execute(
                     "SELECT lat,lon,category,kind,icon,name,brand,parking,fee,access,operator,opening_hours "
                     "FROM regional_pois WHERE lat BETWEEN ? AND ? AND lon BETWEEN ? AND ? "
-                    f"AND category IN ({placeholders}) LIMIT 5000", (*bounds, *enabled)).fetchall()
+                    f"AND category IN ({placeholders}) AND poi_visible(category,kind,parking) LIMIT 5000", (*bounds, *enabled)).fetchall()
             elif "service_pois" in tables:
                 rows = db.execute(
                     "SELECT lat,lon,kind,kind,'',name,brand,parking,fee,access,'','' FROM service_pois "
@@ -263,7 +269,7 @@ def services(path, lat, lon, zoom, width, height, hidden, only=None):
                 continue
         elif group == "fuel":
             attributes = fuel_details(name, brand)
-        points.append({"kind": group, "category": kind, "point": [x, y], "icon": icon,
+        points.append({"kind": group, "category": kind, "point": [x, y], "icon": glyph(group, kind) if group in POI_GROUPS else icon,
                        "name": name or brand, "opening_hours": hours, "operator": operator,
                        "fee": fee, "access": access, **attributes})
     return points
@@ -282,7 +288,7 @@ def pick_poi(path, zoom, lat, lon, pin_lat, pin_lon, hidden):
     x, y = project_poi(lat, lon, scale)
     hx, hy = project_poi(pin_lat, pin_lon, scale)
     pixel = 2 ** (z - zoom) / 512
-    radius = 30 * pixel
+    radius = 46 * pixel
     best = None
     candidates = ((tx, ty) for tx in range(math.floor(min(x, hx) - radius), math.floor(max(x, hx) + radius) + 1)
                   for ty in range(math.floor(min(y, hy) - radius), math.floor(max(y, hy) + radius) + 1)
@@ -314,15 +320,22 @@ class Handler(BaseHTTPRequestHandler):
         try:
             token, z, x, y = self.path.strip("/").split("/")
             archive = archives[token]
-            z, x, y = int(z), int(x), int(y.removesuffix(".pbf"))
-            if not (0 <= z <= archive.maximum and 0 <= x < 1 << z and 0 <= y < 1 << z):
-                raise ValueError()
-            data = archive.tile(z, x, y)
+            shade = y.endswith(".png")
+            z, x, y = int(z), int(x), int(y[:-4] if shade else y.removesuffix(".pbf"))
+            if shade:
+                if not (9 <= z <= 15 and 0 <= x < 1 << z and 0 <= y < 1 << z):
+                    raise ValueError()
+                from terrain import shade_png
+                data = shade_png(z, x, y)
+            else:
+                if not (0 <= z <= archive.maximum and 0 <= x < 1 << z and 0 <= y < 1 << z):
+                    raise ValueError()
+                data = archive.tile(z, x, y)
         except (KeyError, ValueError, OSError, StopIteration):
             self.send_error(404)
             return
         self.send_response(200 if data else 204)
-        self.send_header("Content-Type", "application/vnd.mapbox-vector-tile")
+        self.send_header("Content-Type", "image/png" if shade else "application/vnd.mapbox-vector-tile")
         self.send_header("Content-Length", str(len(data or b"")))
         self.end_headers()
         if data:
@@ -344,6 +357,8 @@ def style(path, base):
     token = secrets.token_hex(12)
     archives.clear()
     archives[token] = archive
+    badges = Path(__file__).parent.parent / "qml/poi-icons/badges"
+    base["osmSailBadges"] = sorted(p.stem for p in badges.glob("*.png"))
     base["sources"]["regional"] = {
         "type": "vector", "scheme": "xyz", "tiles": [f"http://127.0.0.1:{server.server_port}/{token}/{{z}}/{{x}}/{{y}}.pbf"],
         "minzoom": archive.minimum, "maxzoom": archive.maximum,
@@ -416,14 +431,14 @@ def style(path, base):
             "case", ["has", "shop"], "blitzer-pin-7f3ab1",
             ["has", "tourism"], "blitzer-pin-d47722",
             "blitzer-pin-2875ad",
-        ], "bottom", 1.65),
+        ], "bottom", 1.95),
         ("fuel", ["==", "amenity", "fuel"], [
             "match", ["downcase", ["coalesce", ["get", "name"], ""]],
             ["aral", "aral tankstelle"], "poi-fuel-aral",
             ["esso", "esso station", "esso tankstelle"], "poi-fuel-esso",
             "agip", "poi-fuel-agip", "eni", "poi-fuel-eni", "poi-fuel",
-        ], "center", 1.60),
-        ("parking", ["==", "amenity", "parking"], "poi-parking-unknown", "center", 1.60),
+        ], "center", 1.90),
+        ("parking", ["==", "amenity", "parking"], "poi-parking-unknown", "center", 1.90),
     ):
         layers.append({
             "id": "regional-" + layer_id, "source": "regional", "source-layer": "pois",
@@ -449,32 +464,53 @@ def style(path, base):
                    "text-size": 21, "text-anchor": "top", "text-offset": [0, 1.7]},
         "paint": {"text-color": "#23475c", "text-halo-color": "#fffdfa", "text-halo-width": 2},
     })
-    for kind, prefix, zoom in (("motorway", "A", 10), ("rural", "B", 12)):
+    for kind, prefixes, zoom in (("motorway", ["A"], 10), ("rural", ["B", "L"], 12)):
         template = next(layer for layer in base["layers"] if layer["id"] == "road-shields-" + kind)
         layers.append({
             **template, "id": "regional-road-shields-" + kind,
             "source": "regional", "source-layer": "street_labels", "minzoom": zoom,
-            "filter": ["==", ["slice", ["to-string", ["get", "ref"]], 0, 1], prefix],
+            "filter": ["match", ["slice", ["to-string", ["get", "ref"]], 0, 1], prefixes, True, False],
             "layout": {**template["layout"], "symbol-placement": "line",
-                       "symbol-spacing": 500, "text-font": ["Noto Sans Bold"]},
+                       "symbol-spacing": 1100, "text-font": ["Noto Sans Bold"]},
         })
     base["layers"].append({
-        "id": "regional-maki", "type": "symbol", "source": "obf", "minzoom": 14,
+        "id": "regional-maki", "type": "symbol", "source": "overlays", "minzoom": 14,
         "filter": ["all", ["has", "icon"], ["!in", "kind", "fuel", "parking", "camera"]],
         "layout": {"icon-image": ["concat", "maki-", ["get", "icon"]],
-                   "icon-size": 1.15, "icon-padding": 5,
+                   "icon-size": 1.80, "icon-padding": 3,
                    "icon-pitch-alignment": "viewport", "icon-rotation-alignment": "viewport"},
     })
     db_path = poi_database(path)
     if db_path.is_file():
         try:
-            with sqlite3.connect(db_path.as_uri() + "?mode=ro", uri=True, timeout=0.1) as db:
+            with closing(sqlite3.connect(db_path.as_uri() + "?mode=ro", uri=True, timeout=0.1)) as db:
                 indexed = db.execute("SELECT 1 FROM sqlite_master WHERE name='regional_pois'").fetchone()
         except sqlite3.Error:
             indexed = False
         if indexed:
             layers = [layer for layer in layers if layer.get("source-layer") != "pois"]
-    base["layers"][1:1] = layers
+    base["sources"]["relief"] = {
+        "type": "raster", "tileSize": 512, "minzoom": 9, "maxzoom": 15,
+        "tiles": [f"http://127.0.0.1:{server.server_port}/{token}/{{z}}/{{x}}/{{y}}.png"],
+    }
+    terrain_ids = {"terrain-shade", "terrain-contours"}
+    terrain_layers = [layer for layer in base["layers"] if layer["id"] in terrain_ids]
+    base["layers"] = [layer for layer in base["layers"] if layer["id"] not in terrain_ids]
+    road_index = next(i for i, layer in enumerate(layers) if layer["id"] == "regional-road-outline-0")
+    layers[road_index:road_index] = [
+        {"id": "terrain-shade", "type": "raster", "source": "relief",
+         "layout": {"visibility": "none"}, "paint": {"raster-fade-duration": 0}},
+        *[layer for layer in terrain_layers if layer["id"] == "terrain-contours"],
+    ]
+    # Both the moving first segment and the remaining route must be below
+    # the PMTiles labels. Keep the vehicle marker and destination on top.
+    labels = [layer for layer in layers if layer.get("source-layer") == "street_labels"]
+    names = next(layer for layer in labels if layer["id"] == "regional-street_labels")
+    names["layout"]["symbol-spacing"] = 600
+    names["paint"].update({"text-halo-color": "#ffffff", "text-halo-width": 3})
+    base["layers"][1:1] = [layer for layer in layers if layer not in labels]
+    route_end = next(i for i, layer in enumerate(base["layers"]) if layer["id"] == "active-route") + 1
+    base["layers"][route_end:route_end] = labels
     return base
 
 

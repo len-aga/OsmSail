@@ -16,7 +16,7 @@ from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 from navigation_preferences import traffic_key
-from obf_map import WORLD, project, unproject
+from map_geometry import WORLD, project, unproject
 
 
 def request_route(origin, target, supporting_points, key):

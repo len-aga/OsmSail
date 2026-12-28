@@ -8,7 +8,7 @@ from time import time
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
-from obf_map import unproject
+from map_geometry import unproject
 
 URL = "https://api.open-meteo.com/v1/forecast"
 VARIABLES = ("temperature_2m", "precipitation_probability", "precipitation", "weather_code", "wind_gusts_10m")

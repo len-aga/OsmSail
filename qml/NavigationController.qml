@@ -1,3 +1,4 @@
+import "Translations.js" as I18n
 import QtQuick 2.0
 import QtPositioning 5.3
 import com.jolla.settings 1.0
@@ -88,7 +89,12 @@ Item {
     readonly property bool followingTrack: !!route && !!route.gpx
 
     property alias language: languageSetting.value
-    function tr(german, english) { return language === "en" ? english : german }
+    function tr(german, english) {
+        return language === "de" ? german : I18n.translate(language, english)
+    }
+    function translatedError(message) {
+        return language === "de" || !message ? message : I18n.error(language, message)
+    }
     onLanguageChanged: refreshVoices()
     ConfigurationValue {
         id: languageSetting
@@ -100,6 +106,27 @@ Item {
         id: travelModeSetting
         key: "/apps/osmsail-maplibre/travel-mode"
         defaultValue: "car"
+    }
+
+    readonly property var defaultBuildExclusions: ["other_poi:tree", "other_poi:fire_hydrant"]
+    ConfigurationValue {
+        id: buildPois
+        key: "/apps/osmsail-maplibre/build-hidden-pois"
+        defaultValue: JSON.stringify(nav.defaultBuildExclusions)
+    }
+    readonly property var buildExclusions: {
+        try {
+            var values = JSON.parse(buildPois.value)
+            if (Array.isArray(values)) return values
+        } catch (e) {}
+        return defaultBuildExclusions
+    }
+    function savePoiSelection(build, values) {
+        if (build) buildPois.value = JSON.stringify(values)
+        else {
+            if (values.indexOf("catalog_v1") < 0) values.push("catalog_v1")
+            mapPoiSetting.value = JSON.stringify(values)
+        }
     }
 
     readonly property string defaultHiddenMapPois: '["camera","transit","food","pharmacy","culture","other_poi","shopping","health","tourism","leisure","charging","public_services","small_amenities","dkv","traffic_pin","geocache"]'
@@ -310,7 +337,7 @@ Item {
         if (best) {
             var label = best[6] && best[6].label ? best[6].label : best[5] === "police"
                 ? "Polizeikontrolle" : best[3] ? "Mobiler Blitzer" : "Blitzer"
-            speak("camera", tr(label + " in etwa " + Math.round(nearest / 25) * 25 + " Metern.", "Speed camera in about " + Math.round(nearest / 25) * 25 + " metres."),
+            speak("camera", tr(label + " in etwa %1 Metern.", "Speed camera in about %1 metres.").replace("%1", Math.round(nearest / 25) * 25),
                   best[0] + ":" + best[1])
         }
     }
@@ -732,7 +759,7 @@ Item {
 
     function lufopSummary(result) {
         if (!result || result.error)
-            return result && result.error ? result.error : "Lufop liefert keine Antwort."
+            return result && result.error ? nav.translatedError(result.error) : "Lufop liefert keine Antwort."
         return result.count + " Treffer · " + result.mobile + " als mobil erkannt · "
                 + result.recent + " in den letzten 2 Stunden aktualisiert"
                 + (result.latest ? " · jüngster mobiler Zeitstempel " + result.latest : "")
@@ -1063,7 +1090,7 @@ Item {
         }
         var token = ++cameraRequest
         cameraCenter = fix
-        python.call("navigation.obf_camera_nearby", [mapPath, fix.x, fix.y, 1400 / scale], function(result) {
+        python.call("navigation.camera_nearby", [mapPath, fix.x, fix.y, 1400 / scale], function(result) {
             if (token === nav.cameraRequest) {
                 nav.nearbyCameras = result || []
                 nav.recordProvider("OSM", nav.freeDrive ? "Freifahrt" : "Zielführung", result ? {count: result.length, points: result, mobile: 0} : null,
@@ -1125,7 +1152,7 @@ Item {
             }
         }
         if (best !== null)
-            speak("camera", tr(label + " in " + Math.round(bestDistance / 25) * 25 + " Metern.", "Speed camera in " + Math.round(bestDistance / 25) * 25 + " metres."), best)
+            speak("camera", tr(label + " in %1 Metern.", "Speed camera in %1 metres.").replace("%1", Math.round(bestDistance / 25) * 25), best)
     }
 
     function resetTraffic() {
@@ -1163,7 +1190,7 @@ Item {
             if (nav.route !== routeAtRequest || nav.guiding !== navigationActive || !nav.trafficEnabled)
                 return
             if (!result || result.error) {
-                nav.trafficStatus = result && result.error ? result.error : "Live-Verkehr nicht erreichbar."
+                nav.trafficStatus = result && result.error ? nav.translatedError(result.error) : "Live-Verkehr nicht erreichbar."
                 nav.detour = null
                 nav.trafficSections = []
                 if (navigationActive && result && result.retryable)
@@ -1402,7 +1429,7 @@ Item {
                 return
             planning = false
             if (!result || result.error) {
-                status = result && result.error ? result.error : nav.tr("Routenberechnung fehlgeschlagen.", "Could not calculate the route.")
+                status = result && result.error ? nav.translatedError(result.error) : nav.tr("Routenberechnung fehlgeschlagen.", "Could not calculate the route.")
                 if (newVias) {
                     instruction = nav.tr("Zwischenziele konnten nicht eingefügt werden", "Could not insert waypoints")
                 } else if (rerouting) {
@@ -1609,7 +1636,7 @@ Item {
             warnCamera(covered, scale)
             if (!maneuverMuted && remaining > 12 && remaining <= announceWithin && !spokenManeuvers[nextStep]) {
                 var message = step.arrival ? (followingTrack ? nav.tr("Sie erreichen das Track-Ende.", "You are approaching the end of the track.") : nav.tr("Sie erreichen Ihr Ziel.", "You are approaching your destination."))
-                    : "In " + Math.max(20, Math.round(remaining / 20) * 20) + nav.tr(" Metern ", " metres ") + step.text + "."
+                    : nav.tr("In %1 Metern ", "In %1 metres ").replace("%1", Math.max(20, Math.round(remaining / 20) * 20)) + step.text + "."
                 speak("maneuver", message, nextStep)
             }
         }

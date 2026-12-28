@@ -17,7 +17,7 @@ Page {
         return [point[0], point[1], item ? item.zoomLevel : zoom, width, height]
     }
     function saveOfflineMap() {
-        reader.call("obf_map.save_map_view", [pinnedMap ? preferredMap : "", details])
+        reader.call("map_geometry.save_map_view", [pinnedMap ? preferredMap : "", details])
     }
     property string preferredMap
     property bool pinnedMap
@@ -42,23 +42,8 @@ Page {
     signal routeAction
     signal cameraVisibilityEdited(bool enabled)
 
-    function geocachingBounds() {
-        var item = view.item
-        if (!item || !page.navigation) return []
-        var point = page.navigation.project(item.center.latitude, item.center.longitude)
-        var units = 2147483648 / (512 * Math.pow(2, item.zoomLevel))
-        var angle = item.bearing * Math.PI / 180
-        var halfWidth = units * (Math.abs(Math.cos(angle)) * item.width
-                                 + Math.abs(Math.sin(angle)) * item.height) / 2
-        var halfHeight = units * (Math.abs(Math.sin(angle)) * item.width
-                                  + Math.abs(Math.cos(angle)) * item.height) / 2
-        var sw = page.navigation.startForMap(point[0] - halfWidth, point[1] + halfHeight)
-        var ne = page.navigation.startForMap(point[0] + halfWidth, point[1] - halfHeight)
-        return [sw.lat, Math.max(-180, sw.lon), ne.lat, Math.min(180, ne.lon)]
-    }
-
     function openSettings() {
-        pageStack.push(page.settingsPage, {geocachingBounds: geocachingBounds(), geocachingMapPage: page})
+        pageStack.push(page.settingsPage)
     }
 
     function showCache(entry) {
@@ -236,31 +221,21 @@ Page {
                     page.tiltAngle = Math.min(60, options.angle)
                 })
             })
-            importModule("obf_map", function() {
-                call("obf_map.startup", [], function(options) {
+            importModule("map_geometry", function() {
+                call("map_geometry.startup", [], function(options) {
                     if (options && !page.preferredMap) {
                         page.preferredMap = options.map_path || ""
                         page.pinnedMap = options.map_pinned
                         page.details = options.details
-                        if (!page.navigation.fix && page.preferredMap && !/\.pmtiles$/i.test(page.preferredMap)) {
-                            call("obf_map.map_position", [page.preferredMap, page.width, page.height], function(position) {
-                                if (position && !position.error && !page.navigation.fix) {
-                                    var center = page.navigation.startForMap(position.x, position.y)
-                                    page.latitude = center.lat
-                                    page.longitude = center.lon
-                                    page.zoom = position.zoom
-                                    if (view.item) view.item.center = QtPositioning.coordinate(center.lat, center.lon)
-                                }
-                            })
-                        }
                     }
                     importModule("maplibre_preview", function(success) {
-                        if (success) view.source = "MapLibreView.qml"
+                        if (success) view.setSource("MapLibreView.qml", {navigation: page.navigation})
                     })
                 })
             })
         }
         onError: function(traceback) {
+            if (view.item) view.item.resetRequests()
             console.warn("OsmSail-Kartenleser:", traceback)
             page.readerError = page.navigation.tr("MapLibre-Kartenleser konnte nicht geladen werden.", "Could not load the MapLibre map reader.")
         }
@@ -270,7 +245,7 @@ Page {
         if (!point || view.status !== Loader.Ready) return
         var current = preferredMap
         reader.call("maplibre_preview.regional_map_at", [current, point.lat, point.lon], function(path) {
-            if (page.preferredMap !== current || !path || path === current) return
+            if (!view.item || page.preferredMap !== current || !path || path === current) return
             page.pinnedMap = false
             view.item.center = QtPositioning.coordinate(point.lat, point.lon)
             page.preferredMap = path
@@ -294,7 +269,7 @@ Page {
         interval: 2000
         repeat: true
         running: page.status === PageStatus.Active && view.status === Loader.Ready && !page.preferredMap
-        onTriggered: reader.call("obf_map.startup", [], function(options) {
+        onTriggered: reader.call("map_geometry.startup", [], function(options) {
             if (!page.preferredMap && options && options.map_path) {
                 page.preferredMap = options.map_path
                 page.pinnedMap = options.map_pinned
@@ -324,7 +299,6 @@ Page {
                        && page.navigation.mapPoiVisible("camera") && page.showOnlineCameras
             })
             item.showOnlineCameras = Qt.binding(function() { return page.cameraPoisEnabled && page.showOnlineCameras })
-            item.navigation = page.navigation
             item.hiddenPois = Qt.binding(function() { return page.navigation ? page.navigation.hiddenMapPois : [] })
             item.dkvRevision = Qt.binding(function() { return page.dkvRevision })
             item.cachePins = Qt.binding(function() { return page.cachePins })
@@ -401,7 +375,7 @@ Page {
                 width: Theme.itemSizeSmall
                 text: "⛶"
                 enabled: page.readyMap
-                Accessible.name: "Vollbildkarte öffnen"
+                Accessible.name: page.navigation.tr("Vollbildkarte öffnen", "Open full-screen map")
                 onClicked: page.mapOnly = true
             }
         }
@@ -456,7 +430,7 @@ Page {
                 enabled: !!page.navigation && !!page.navigation.destination
                          && (page.guiding || !page.navigation.planning)
                 text: !page.navigation ? "Route" : page.navigation.offRoute && !page.navigation.followingTrack && !page.navigation.planning ? page.navigation.tr("Neu", "Recalculate")
-                    : page.guiding ? page.navigation.tr("Stopp", "Stop") : page.navigation.route ? "Start" : "Route"
+                    : page.guiding ? page.navigation.tr("Stopp", "Stop") : page.navigation.route ? page.navigation.tr("Start", "Start") : page.navigation.tr("Route", "Route")
                 onClicked: page.routeAction()
             }
         }
@@ -535,7 +509,7 @@ Page {
             overMap: true
             width: Theme.itemSizeSmall
             text: "↙"
-            Accessible.name: "Vollbildkarte verlassen"
+            Accessible.name: page.navigation.tr("Vollbildkarte verlassen", "Exit full-screen map")
             onClicked: {
                 if (page.selectingPlannerPoint) page.finishPlannerPointSelection()
                 else page.mapOnly = false
@@ -766,7 +740,7 @@ Page {
         width: Theme.itemSizeSmall
         text: "◎"
         selected: !!view.item && view.item.following
-        Accessible.name: "Auf Standort zentrieren"
+        Accessible.name: page.navigation.tr("Auf Standort zentrieren", "Centre on current location")
         onClicked: page.recenter()
     }
 
@@ -780,7 +754,7 @@ Page {
         width: Theme.itemSizeSmall
         selected: !!view.item && view.item.tilted
         text: view.item && view.item.tilted ? "3D" : "2D"
-        Accessible.name: view.item && view.item.tilted ? "Zur 2D-Karte wechseln" : "Zur 3D-Karte wechseln"
+        Accessible.name: view.item && view.item.tilted ? page.navigation.tr("Zur 2D-Karte wechseln", "Switch to 2D map") : page.navigation.tr("Zur 3D-Karte wechseln", "Switch to 3D map")
         onClicked: view.item.tilted = !view.item.tilted
     }
 

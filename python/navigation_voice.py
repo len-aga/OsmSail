@@ -1,5 +1,6 @@
 """Use the on-device Speech Note service without taking over other apps' tasks."""
 
+import directions
 import json
 import re
 import shutil
@@ -40,7 +41,7 @@ def poll():
 
 def voice_models(language="de"):
     models = property_value("TtsModels")
-    prefix = "en" if language == "en" else "de"
+    prefix = language if language in directions.LOCALES else "en"
     entries = re.findall(r"'(" + prefix + r"_[a-z0-9_]*piper_[a-z0-9_]+)':\s*<\[\s*'[^']*'(?:,\s*(['\"])(.*?)\2)?", models)
     return [{"id": model, "label": label or model} for model, _, label in entries]
 

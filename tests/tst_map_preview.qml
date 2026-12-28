@@ -153,6 +153,8 @@ Item {
   }
   function test_recent_frame_reuses_its_canvas_until_visual_options_change() {
    var map = createTemporaryObject(routeMap, fixture)
+   // The synthetic frames below are always at zoom 17, independent of screen density.
+   map.targetZoom = 17
    map.instantZoom = true
    var first = {x:map.centerX,y:map.centerY,zoom:17,width:700,height:900}
    var second = {x:first.x+1000,y:first.y,zoom:17,width:700,height:900}
@@ -179,6 +181,8 @@ Item {
   }
   function test_3d_texture_is_reused_and_invalidated_by_tilt_and_bearing() {
    var map = createTemporaryObject(routeMap, fixture)
+   // The synthetic frames below are always at zoom 17, independent of screen density.
+   map.targetZoom = 17
    map.instantZoom = true
    map.tilted = true
    var grid = {columns:2,rows:2,left:0,top:0,dx:1,dy:1,base:0,heights:[0,0,20,20]}
@@ -217,6 +221,8 @@ Item {
   function test_rendered_2d_tiles_survive_pan_and_keep_overlay_labels() {
    var map = createTemporaryObject(routeMap, fixture)
    map.useRenderedTiles = true
+   // The synthetic frames below are always at zoom 17, independent of screen density.
+   map.targetZoom = 17
    map.instantZoom = true
    var units = map.units
    var x = Math.floor(map.centerX / (units * 256)) * units * 256

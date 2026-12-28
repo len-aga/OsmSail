@@ -1,10 +1,9 @@
-"""Find the road at a GPS fix in the offline OBF routing index."""
+"""Find the road at a GPS fix in the PMTiles map."""
 
 import math
-import mmap
 import re
 
-from obf_map import MapFile, Reader, WORLD, coverage, map_paths, overlap, road_type, unproject
+from map_geometry import WORLD, road_type, unproject
 
 DRIVABLE = {
     "motorway", "motorway_link", "trunk", "trunk_link", "primary", "primary_link",
@@ -41,99 +40,9 @@ def road_details(tags, reference, forward):
     return result
 
 
-def road_segments(data, viewport):
-    for field, bounds in Reader(data).fields():
-        if field != 9:
-            continue
-        index = Reader(data, *bounds)
-        rules, roots = {}, []
-        for field, value in index.fields():
-            if field == 2:
-                rule = dict(index.section(value).fields())
-                if 3 in rule and 5 in rule:
-                    rules[rule.get(7, len(rules) + 1)] = index.text(rule[3]), index.text(rule[5])
-            elif field == 3:
-                roots.append(value)
-        for root in roots:
-            for offset, box, _ in MapFile.boxes(data, root, (0, 0, 0, 0), viewport, bounds):
-                reader = Reader(data, offset, bounds[1])
-                block = reader.section(reader.take(reader.number()))
-                roads, strings = [], []
-                for field, value in block.fields():
-                    if field == 6:
-                        roads.append(value)
-                    elif field == 8:
-                        strings = [block.text(item) for tag, item in block.section(value).fields() if tag == 1]
-                for road in roads:
-                    obj = dict(block.section(road).fields())
-                    if 1 not in obj or 7 not in obj:
-                        continue
-                    types = block.section(obj[7])
-                    tags = {}
-                    while types.pos < types.end:
-                        key, value = rules.get(types.number(), ("", ""))
-                        if key:
-                            tags[key] = value
-                    if tags.get("highway") not in DRIVABLE:
-                        continue
-                    reference = tags.get("ref", "")
-                    if 14 in obj:
-                        names = block.section(obj[14])
-                        while names.pos < names.end:
-                            key, _ = rules.get(names.number(), ("", ""))
-                            number = names.number()
-                            if key == "ref" and number < len(strings):
-                                reference = strings[number]
-                    points = block.section(obj[1])
-                    px, py = box[0] >> 4, box[2] >> 4
-                    line = []
-                    while points.pos < points.end:
-                        px += points.signed()
-                        py += points.signed()
-                        line.append((px << 4, py << 4))
-                    yield tags, reference, line
-
-
 def find_road(preferred, x, y, latitude, heading=-1):
-    if preferred.lower().endswith(".pmtiles"):
-        from pmtiles_map import road_at
-        return road_at(preferred, x, y, latitude, heading)
-    radius = 30 / (40075016.69 * max(0.08, math.cos(math.radians(latitude))) / WORLD)
-    viewport = (x - radius, x + radius, y - radius, y + radius)
-    angle = math.radians(heading)
-    direction = (math.sin(angle), -math.cos(angle)) if heading >= 0 else None
-    nearest, detail = radius ** 2, {}
-    for path in map_paths(preferred):
-        try:
-            stat = path.stat()
-            if not overlap(viewport, coverage(path, stat.st_mtime_ns, stat.st_size)):
-                continue
-            with path.open("rb") as stream, mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as data:
-                for tags, ref, points in road_segments(data, viewport):
-                    for (ax, ay), (bx, by) in zip(points, points[1:]):
-                        dx, dy = bx - ax, by - ay
-                        length = dx * dx + dy * dy
-                        if not length:
-                            continue
-                        forward = None
-                        if direction:
-                            dot = dx * direction[0] + dy * direction[1]
-                            if dot * dot < 0.36 * length:
-                                continue
-                            forward = dot > 0
-                            oneway = tags.get("oneway", "yes" if tags.get("highway") == "motorway" else "")
-                            if (oneway in ("yes", "1") and not forward) or (oneway == "-1" and forward):
-                                continue
-                        part = max(0, min(1, ((x - ax) * dx + (y - ay) * dy) / length))
-                        distance = (x - (ax + part * dx)) ** 2 + (y - (ay + part * dy)) ** 2
-                        if distance < nearest:
-                            nearest = distance
-                            detail = road_details(tags, ref.split(";", 1)[0].strip(), forward)
-        except (OSError, ValueError):
-            continue
-    return detail
-
-
+    from pmtiles_map import road_at
+    return road_at(preferred, x, y, latitude, heading)
 
 
 def nearest_segment(x, y, points):
@@ -187,19 +96,28 @@ def opposite_carriageway(x, y, route_match, roads, metres_per_unit):
 
 
 def report_on_opposite_motorway(preferred, x, y, route_match, metres_per_unit):
-    radius = 52 / metres_per_unit
-    viewport = (x - radius, x + radius, y - radius, y + radius)
-    for path in map_paths(preferred):
-        try:
-            stat = path.stat()
-            if not overlap(viewport, coverage(path, stat.st_mtime_ns, stat.st_size)):
-                continue
-            with path.open("rb") as stream, mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as data:
-                if opposite_carriageway(x, y, route_match, road_segments(data, viewport), metres_per_unit):
-                    return True
-        except (OSError, ValueError):
-            continue
-    return False
+    from contextlib import closing
+    from pathlib import Path
+    import sqlite3
+    from map_geometry import project
+    from map_storage import map_folder
+
+    if not preferred:
+        return False
+    path = Path(preferred).with_suffix(".routing.sqlite").resolve()
+    if path.parent != map_folder().resolve() or not path.is_file():
+        return False
+    lat, lon = unproject(x, y)
+    try:
+        with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+            rows = db.execute("""SELECT ref,n.lat,n.lon,e.lat,e.lon FROM nodes n
+                JOIN edges e ON e.a=n.n JOIN ways w ON w.w=e.w
+                WHERE n.lat BETWEEN ? AND ? AND n.lon BETWEEN ? AND ?
+                AND w.kind='motorway' AND e.car>0""", (lat-.002, lat+.002, lon-.004, lon+.004))
+            roads = (({"highway": "motorway"}, ref, [project(a,b), project(c,d)]) for ref,a,b,c,d in rows)
+            return opposite_carriageway(x, y, route_match, roads, metres_per_unit)
+    except sqlite3.Error:
+        return False
 
 
 def tunnel_end(preferred, samples):

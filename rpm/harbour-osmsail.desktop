@@ -2,7 +2,7 @@
 Type=Application
 Name=OsmSail
 Icon=harbour-osmsail
-Exec=/usr/bin/sailfish-qml harbour-osmsail
+Exec=/usr/bin/python3 /usr/share/harbour-osmsail/python/diagnostics.py
 Terminal=false
 X-Nemo-Application-Type=generic
 

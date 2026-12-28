@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "python"))
 import dwd_alerts
-from obf_map import project
+from map_geometry import project
 
 
 class DwdAlertsTest(unittest.TestCase):

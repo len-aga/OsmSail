@@ -12,7 +12,7 @@ from tempfile import NamedTemporaryFile
 import xml.etree.ElementTree as ET
 from zipfile import BadZipFile, ZipFile
 
-from map_download import get
+from http_request import get
 from map_storage import SETTINGS
 
 DOWNLOAD = ("https://my.dkv-mobility.com/apidnext/geo-static-content-service/v1/"

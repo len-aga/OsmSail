@@ -4,13 +4,29 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "python"))
-from maplibre_preview import live_style, viewport_rows
+from maplibre_preview import live_style
 
 
 class MapLibrePreviewTest(unittest.TestCase):
+    def test_marker_and_leading_segment_move_together_without_redrawing_route(self):
+        style = live_style(48.9)
+        layers = {layer["id"]: layer for layer in style["layers"]}
+        leading = layers["route-leading-segment"]
+        self.assertEqual(leading["source"], layers["gps"]["source"])
+        self.assertNotEqual(leading["source"], layers["active-route"]["source"])
+        self.assertEqual(leading["paint"], layers["active-route"]["paint"])
+        self.assertIn(leading["source"], style["sources"])
+
+    def test_contours_update_independently_of_pois(self):
+        style = live_style(48.9)
+        layers = {layer["id"]: layer for layer in style["layers"]}
+        source = layers["terrain-contours"]["source"]
+        self.assertNotEqual(source, layers["poi"]["source"])
+        self.assertEqual(style["sources"][source]["type"], "geojson")
+
     def test_live_style_uses_geojson_for_the_offline_map(self):
         style = live_style(48.9)
-        self.assertEqual(style["sources"]["obf"]["type"], "geojson")
+        self.assertEqual(style["sources"]["overlays"]["type"], "geojson")
         self.assertEqual({layer["id"] for layer in style["layers"] if "fill-pattern" in layer.get("paint", {})},
                          {"forest-pattern", "fields-pattern"})
 
@@ -24,7 +40,18 @@ class MapLibrePreviewTest(unittest.TestCase):
             archive.return_value.bounds = [7, 47, 11, 50]
             layers = {layer["id"]: layer for layer in live_style(48.9, str(path))["layers"]}
 
+        order = list(layers)
+        for label in ("regional-street_labels", "regional-road-shields-motorway", "regional-road-shields-rural"):
+            for line in ("active-route", "route-leading-segment"):
+                self.assertLess(order.index(line), order.index(label))
+            self.assertLess(order.index(label), order.index("gps"))
+        for kind, prefixes in (("motorway", ["A"]), ("rural", ["B", "L"])):
+            shield = layers["regional-road-shields-" + kind]
+            self.assertEqual(shield["filter"][2], prefixes)
+            self.assertGreaterEqual(shield["layout"]["symbol-spacing"], 1000)
         buildings = layers["buildings-3d"]
+        self.assertAlmostEqual(layers["regional-maki"]["layout"]["icon-size"] * 48,
+                               layers["poi-signs"]["layout"]["icon-size"] * 46, delta=2)
         self.assertEqual(buildings["source"], "regional")
         self.assertEqual(buildings["source-layer"], "buildings")
         self.assertEqual(buildings["paint"]["fill-extrusion-height"], 9)
@@ -99,7 +126,7 @@ class MapLibrePreviewTest(unittest.TestCase):
         self.assertTrue(rows[0][3]["dkv"])
 
     def test_parking_types_can_be_hidden_independently(self):
-        from obf_map import parking_details
+        from map_geometry import parking_details
         from maplibre_preview import visible_poi_rows
 
         surface = parking_details({"parking": "surface", "fee": "no"})
@@ -124,13 +151,3 @@ class MapLibrePreviewTest(unittest.TestCase):
         self.assertEqual(features[0]["geometry"]["type"], "Polygon")
         self.assertEqual(features[1]["geometry"]["type"], "Point")
         self.assertEqual(features[1]["properties"], {"kind": "number", "name": "12a"})
-
-    def test_detailed_overview_includes_secondary_roads_and_land_use(self):
-        path = Path("map.obf")
-        result = {"features": [], "limited": False, "error": ""}
-        for details in (False, True):
-            with self.subTest(details=details), patch("maplibre_preview.read_maps", return_value=result) as read:
-                viewport_rows(path, True, details, 0, 0, 14, 1056, 1056)
-                styles = read.call_args.args[7]["styles"]
-                self.assertTrue({"road", "path", "fields", "meadow"} <= styles)
-                self.assertNotIn("building", styles)
